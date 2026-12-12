@@ -14,5 +14,9 @@ iced_runtime = "0.14"
 iced-code-editor = { version = "=0.7.1", features = ["two-face"] }
 futures = "0.3"
 
+# Our copy of the editor, with our changes on its branch `trial`. See README.md.
+[patch.crates-io]
+iced-code-editor = { path = "../../iced-code-editor/iced-code-editor" }
+
 [profile.release]
 debug = "line-tables-only"

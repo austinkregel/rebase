@@ -1400,8 +1400,6 @@ dependencies = [
 [[package]]
 name = "iced-code-editor"
 version = "0.7.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "09749cb2cdedcc64ea7e7c0bd9e4a81a9b426d0724801b6d9b187a8e0b892951"
 dependencies = [
  "iced",
  "iced_aw",

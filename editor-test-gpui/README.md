@@ -21,7 +21,7 @@ with very long lines. But it is part of another toolkit: gpui's widgets and iced
 in one window.
 
 Milliseconds from a key press until the editor has handed over what to draw, as in
-editor-test, on the same desktop. "iced" is iced-code-editor with the three fixes.
+editor-test, on the same desktop. "iced" is iced-code-editor with the fixes in our copy of it.
 
 | | iced | gpui |
 | --- | --- | --- |
