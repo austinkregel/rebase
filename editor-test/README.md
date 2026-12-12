@@ -62,6 +62,9 @@ PHP and Vue are coloured properly, with the crate's `two-face` feature.
   out of view. Coloured JSON on one line takes 9 ms per key at 10 kB, 51 ms at 50 kB, and
   7.9 s for the first frame at 1 MB. As plain text, 1 MB takes 30 ms per key, but searching
   in it 33 s. Rebase should open files with such lines as plain text and say so.
+- **The cursor drifts away from the text on very long lines**: several characters at 50 kB,
+  and at the end of a 200 kB line no text is drawn at all. An edit then isn't where it seems
+  to be. gpui's editor does the same (../editor-test-gpui), so being plain text is not enough.
 - **Bracket colours by depth must stay off** (`set_bracket_pair_colorization_enabled`). They
   take time with the square of a line's length: 76 s for that 1 MB line. Rebase has none today.
 - **Mixed line endings are changed on saving**, all to the more common kind, without a word.
