@@ -40,7 +40,7 @@ for long lines. A laptop will be slower; that has not been measured.
 
 | File | Typing near the top, usual / longest | Longest frame after jumping to the end, as published | With the fixes |
 | --- | --- | --- | --- |
-| Vue component, 901 lines | 1.6 / 2.3 | 76 | none over 2 |
+| Vue component, 901 lines | 1.6 / 2.3 | 76 | 25 |
 | PHP class, 4,162 lines | 2.1 / 3.6 | 364 | 28 |
 | `package-lock.json`, 9,834 lines | 1.1 / 1.7 | 71 | 10 |
 | made-up PHP, 100,807 lines | 3.5 / 6.0 | 363 | 28 |
@@ -53,6 +53,7 @@ Files that are one very long line, or nearly:
 | JSON, 10 kB | 9 | 1.7 | | 0.4 |
 | JSON, 50 kB | 56 | 2.4 | | 2.3 |
 | JSON, 200 kB | 217 | 3.1 | 1,100 | 3.4 |
+| JSON, 1 MB | | 8.0 | | 7.2 |
 | plain text, 1 MB | 29 | 5.6 | 27,000 to 33,000 | 5.9 |
 | `bootstrap.min.css`, 162 kB | | 2.3 | | 2.5 |
 | `forge.min.js`, 282 kB | | 4.2 | | 3.9 |
@@ -89,6 +90,10 @@ PHP and Vue are coloured properly, with the crate's `two-face` feature.
 - **Without wrapping, very long lines don't work**: the cursor drifts away from the text,
   several characters at 50 kB, and at the end of a 200 kB line no text is drawn at all.
   Wrapped lines don't have that. gpui's editor does (../editor-test-gpui).
+- **After a jump far ahead, text is plain until everything before it is coloured**: about 10 s
+  in the 100,807 lines of PHP, 30 s in the 25 MB log, and between 1.5 and 5 s in a line of
+  1 MB of JSON. Nothing is held up meanwhile. Quick colours from the surrounding code, replaced
+  by the exact ones, are planned.
 - **Searching jumps to the first match in the file**, not to the next one from the cursor.
 - A few things still read a whole long line: double-clicking a word, finding the matching
   bracket, following a link with Ctrl, and searching for whole words or patterns.
