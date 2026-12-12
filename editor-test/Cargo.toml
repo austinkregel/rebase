@@ -1,0 +1,18 @@
+[package]
+name = "editor-test"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Tries iced-code-editor as the editor of a native Rebase"
+
+# Its own workspace: it needs a newer Rust than the rest of this repository.
+[workspace]
+
+[dependencies]
+iced = { version = "0.14", default-features = false, features = ["wayland", "crisp", "advanced", "canvas", "tiny-skia", "wgpu"] }
+iced_runtime = "0.14"
+iced-code-editor = { version = "=0.7.1", features = ["two-face"] }
+futures = "0.3"
+
+[profile.release]
+debug = "line-tables-only"

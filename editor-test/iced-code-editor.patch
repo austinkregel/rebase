@@ -1,0 +1,190 @@
+diff --color -ru '--exclude=Cargo.lock' '--exclude=target' ice/iced-code-editor-0.7.1/src/canvas_editor/mod.rs ice-patched/src/canvas_editor/mod.rs
+--- a/src/canvas_editor/mod.rs
++++ b/src/canvas_editor/mod.rs
+@@ -376,6 +376,8 @@
+     /// content render, which keeps other callers (sticky headers, tests)
+     /// unbounded in time.
+     pub(crate) highlight_deadline: Cell<Option<Instant>>,
++    /// Whether the content frame being drawn has used up its time.
++    pub(crate) highlight_time_is_up: Cell<bool>,
+     /// Set when a highlight request could not be served because a frame
+     /// budget ran out, so the canvas schedules another frame to carry on.
+     pub(crate) highlight_catch_up_pending: Cell<bool>,
+@@ -836,6 +838,7 @@
+             highlight_cache: RefCell::new(None),
+             highlight_lines_remaining: Cell::new(usize::MAX),
+             highlight_deadline: Cell::new(None),
++            highlight_time_is_up: Cell::new(false),
+             highlight_catch_up_pending: Cell::new(false),
+             bracket_depth_cache: RefCell::new(BracketDepthCache::new()),
+             pre_edit_line: 0,
+diff --color -ru '--exclude=Cargo.lock' '--exclude=target' ice/iced-code-editor-0.7.1/src/canvas_editor/render/canvas.rs ice-patched/src/canvas_editor/render/canvas.rs
+--- a/src/canvas_editor/render/canvas.rs
++++ b/src/canvas_editor/render/canvas.rs
+@@ -95,6 +95,7 @@
+                 self.highlight_lines_remaining.set(HIGHLIGHT_LINES_PER_FRAME);
+                 self.highlight_deadline
+                     .set(Some(Instant::now() + HIGHLIGHT_TIME_PER_FRAME));
++                self.highlight_time_is_up.set(false);
+ 
+                 // Shared with the sticky-scroll layer, which colors the same
+                 // lines outside the canvas.
+@@ -178,6 +179,7 @@
+                 // Highlighting outside a content render (sticky headers) is
+                 // not bound by this frame's clock.
+                 self.highlight_deadline.set(None);
++                self.highlight_time_is_up.set(false);
+             });
+ 
+         let visual_lines_for_overlay = visual_lines;
+@@ -262,7 +264,11 @@
+             // Keep sequential highlight catch-up going: each content frame
+             // parses a bounded slice, and nothing else asks for the next
+             // frame while the user is idle.
+-            if self.highlight_catch_up_pending.get() {
++            // Asked before this frame is drawn, so the flag alone would be one
++            // frame late, and with nothing else going on there is no next one.
++            if self.highlight_catch_up_pending.get()
++                || self.highlighting_is_behind(bounds.width)
++            {
+                 return Some(Action::request_redraw());
+             }
+         }
+@@ -329,6 +335,25 @@
+     }
+ }
+ 
++impl CodeEditor {
++    /// Whether lines in the window that [`Self::draw`] keeps ready have no
++    /// colours yet.
++    fn highlighting_is_behind(&self, width: f32) -> bool {
++        let visual_lines = self.visual_lines_cached(width);
++        let end = if self.cache_window_end_line > self.cache_window_start_line {
++            self.cache_window_end_line
++        } else {
++            ((self.viewport_scroll + self.viewport_height) / self.line_height)
++                .ceil() as usize
++                + 2
++        };
++        let last = end.min(visual_lines.len()).saturating_sub(1);
++        let coloured =
++            self.highlight_cache.borrow().as_ref().map_or(0, |cache| cache.valid_len());
++        visual_lines.get(last).is_some_and(|line| line.logical_line >= coloured)
++    }
++}
++
+ #[cfg(test)]
+ mod tests {
+     use iced::{Point, Size};
+diff --color -ru '--exclude=Cargo.lock' '--exclude=target' ice/iced-code-editor-0.7.1/src/canvas_editor/render/highlighting.rs ice-patched/src/canvas_editor/render/highlighting.rs
+--- a/src/canvas_editor/render/highlighting.rs
++++ b/src/canvas_editor/render/highlighting.rs
+@@ -513,8 +513,13 @@
+         let target = logical_line.min(line_count.saturating_sub(1));
+         let missing_lines =
+             target.saturating_add(1).saturating_sub(cache.valid_len());
+-        let lines_to_parse =
+-            missing_lines.min(self.highlight_lines_remaining.get());
++        // Every visible line asks for its own colours: once one of them found
++        // the frame's time to be up, it is up for the others too.
++        let lines_to_parse = if self.highlight_time_is_up.get() {
++            0
++        } else {
++            missing_lines.min(self.highlight_lines_remaining.get())
++        };
+         let parse_end = cache
+             .valid_len()
+             .saturating_add(lines_to_parse)
+@@ -534,6 +539,7 @@
+                     && deadline
+                         .is_some_and(|deadline| Instant::now() >= deadline)
+                 {
++                    self.highlight_time_is_up.set(true);
+                     break;
+                 }
+                 parsed += 1;
+diff --color -ru '--exclude=Cargo.lock' '--exclude=target' ice/iced-code-editor-0.7.1/src/canvas_editor/render/view.rs ice-patched/src/canvas_editor/render/view.rs
+--- a/src/canvas_editor/render/view.rs
++++ b/src/canvas_editor/render/view.rs
+@@ -413,8 +413,12 @@
+         row =
+             row.push(Space::new().width(Length::Fixed(CODE_TEXT_LEFT_PADDING)));
+ 
++        // Built outside the canvas, where no clock runs: show what is coloured
++        // already, and leave the rest to the text layer's frames.
++        let lines_remaining = self.highlight_lines_remaining.replace(0);
+         let spans =
+             self.highlighted_line_cached(line, syntax, theme, syntax_set);
++        self.highlight_lines_remaining.set(lines_remaining);
+         let line_content = self.buffer.line(line);
+         let cols = (0, self.buffer.line_len(line));
+         let mut code = Row::new();
+@@ -697,40 +701,37 @@
+             .height(Length::Fill)
+             .clip(true);
+ 
+-        // When wrap is disabled, add a horizontal scrollbar below the editor.
+-        let editor_body: Element<'_, Message> = if self.wrap_enabled {
+-            editor_container.into()
+-        } else {
+-            // Measuring the widest line scans the entire buffer. It is only
+-            // needed for the horizontal scrollbar, so never do that work while
+-            // wrapping is enabled (the default), especially after every edit in
+-            // a large file.
+-            let max_content_width = self.max_content_width();
+-            if let Some(h_scrollbar) =
+-                self.create_horizontal_scrollbar(max_content_width)
+-            {
+-                Column::new().push(editor_container).push(h_scrollbar).into()
+-            } else {
+-                editor_container.into()
+-            }
+-        };
++        // Iced keeps a widget's state, the scroll position here, by its place
++        // among its siblings and parents. So the search bar and the horizontal
++        // scrollbar keep a place of their own even when they are not shown:
++        // otherwise showing or hiding one would scroll the editor to the top.
++        let nothing = || Element::from(Space::new());
+ 
+-        let editor_body = if self.search_state.is_open {
+-            Column::new()
+-                .push(search_dialog::view(
+-                    &self.search_state,
+-                    &self.translations,
+-                    !self.vim_enabled,
+-                    !self.goto_line_state.is_open
+-                        && !self.command_palette_state.is_open,
+-                ))
+-                .push(editor_body)
+-                .width(Length::Fill)
+-                .height(Length::Fill)
+-                .into()
++        // When wrap is disabled, add a horizontal scrollbar below the editor.
++        // Measuring the widest line scans the entire buffer. It is only needed
++        // for that scrollbar, so never do that work while wrapping is enabled
++        // (the default), especially after every edit in a large file.
++        let h_scrollbar = if self.wrap_enabled {
++            None
+         } else {
+-            editor_body
++            self.create_horizontal_scrollbar(self.max_content_width())
+         };
++        let search = self.search_state.is_open.then(|| {
++            search_dialog::view(
++                &self.search_state,
++                &self.translations,
++                !self.vim_enabled,
++                !self.goto_line_state.is_open
++                    && !self.command_palette_state.is_open,
++            )
++        });
++        let editor_body = Column::new()
++            .push(search.unwrap_or_else(nothing))
++            .push(editor_container)
++            .push(h_scrollbar.unwrap_or_else(nothing))
++            .width(Length::Fill)
++            .height(Length::Fill)
++            .into();
+ 
+         if self.vim_enabled {
+             Column::new()
