@@ -58,7 +58,8 @@ pub fn editor(text: &str, syntax: &str) -> CodeEditor {
     editor.set_theme(style());
     editor.set_font(MONO);
     editor.set_font_size(15.0, true);
-    editor.set_wrap_enabled(false);
+    // Always on: a very long line is then read by scrolling down, like many lines.
+    editor.set_wrap_enabled(true);
     editor.set_show_whitespace(false);
     // Rebase has none, and on long lines they take minutes (README.md).
     editor.set_bracket_pair_colorization_enabled(false);

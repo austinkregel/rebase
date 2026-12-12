@@ -32,23 +32,34 @@ linter and formatter clean, and an entry in the changelog. Before contributing:
 
 ## What came out (2026-12-12)
 
-It is going to be Rebase's editor, with the fixes below and a rule for very long lines.
+It is going to be Rebase's editor, with the fixes below. Lines are always wrapped.
 
 Milliseconds from a key press until the editor has handed over what to draw, on a desktop
-processor; a frame at 60 Hz has 16.7. Painting adds 8 to 18 with a GPU (RTX 4070 Ti). A
-laptop will be slower; that has not been measured.
+processor; a frame at 60 Hz has 16.7. Painting adds 8 to 20 with a GPU (RTX 4070 Ti), also
+for long lines. A laptop will be slower; that has not been measured.
 
 | File | Typing near the top, usual / longest | Longest frame after jumping to the end, as published | With the fixes |
 | --- | --- | --- | --- |
-| Vue component, 901 lines | 0.7 / 1.3 | 76 | 19 |
-| PHP class, 4,162 lines | 5.8 / 7.5 | 364 | 28 |
-| `package-lock.json`, 9,834 lines | 1.6 / 2.3 | 71 | 11 |
-| made-up PHP, 100,807 lines | 9 / 16 | 363 | 20 |
-| made-up log, 25 MB, 388,773 lines | 12 / 13 | 175 | 22 |
+| Vue component, 901 lines | 1.6 / 2.3 | 76 | none over 2 |
+| PHP class, 4,162 lines | 2.1 / 3.6 | 364 | 28 |
+| `package-lock.json`, 9,834 lines | 1.1 / 1.7 | 71 | 10 |
+| made-up PHP, 100,807 lines | 3.5 / 6.0 | 363 | 28 |
+| made-up log, 25 MB, 388,773 lines | 4.2 / 5.9 | 175 | 14 |
+
+Files that are one very long line, or nearly:
+
+| File | A key press, as published | With the fixes | Searching, as published | With the fixes |
+| --- | --- | --- | --- | --- |
+| JSON, 10 kB | 9 | 1.7 | | 0.4 |
+| JSON, 50 kB | 56 | 2.4 | | 2.3 |
+| JSON, 200 kB | 217 | 3.1 | 1,100 | 3.4 |
+| plain text, 1 MB | 29 | 5.6 | 27,000 to 33,000 | 5.9 |
+| `bootstrap.min.css`, 162 kB | | 2.3 | | 2.5 |
+| `forge.min.js`, 282 kB | | 4.2 | | 3.9 |
 
 Opening takes 20 to 70 ms. The first file of a language takes about 100 ms more, and the
 first use of some of its rules up to 550 ms, once each time the program runs. The 25 MB log
-(the most Rebase opens) takes about 700 MB of memory once it is all coloured.
+(the most Rebase opens) takes about 380 MB of memory once it is all coloured.
 
 PHP and Vue are coloured properly, with the crate's `two-face` feature.
 
@@ -63,16 +74,24 @@ PHP and Vue are coloured properly, with the crate's `two-face` feature.
    its colours, and colouring it had no time limit.
 4. **Opening or closing search scrolled to the top** of the file, and so did turning line
    wrapping on or off.
+5. **Very long lines.** The whole line was coloured and measured again for each key, also what
+   is out of view. Now it is coloured in pieces, as far as it is shown. Checked with 207 real
+   files with lines of 3 to 120 kB, in 26 languages: 199 have the same colours as before. Four
+   have a stretch that can't be cut, over 16 kB, which stays plain. Two minified JavaScript
+   files differ in less than 1 % of the text, and two C++ files that end in `.inc`, taken for
+   assembly, in about 25 %.
+6. **Searching a very long line** drew every match, also far out of view.
+7. **Editing coloured everything below again**, also for undo. Now only what really changes.
+8. **Wrapped rows ran under the scrollbar**, and a few pixels past the edge.
 
 ### To work around, or to fix
 
-- **Very long lines.** The whole line is coloured and drawn again for each key, also what is
-  out of view. Coloured JSON on one line takes 9 ms per key at 10 kB, 51 ms at 50 kB, and
-  7.9 s for the first frame at 1 MB. As plain text, 1 MB takes 30 ms per key, but searching
-  in it 33 s. Rebase should open files with such lines as plain text and say so.
-- **The cursor drifts away from the text on very long lines**: several characters at 50 kB,
-  and at the end of a 200 kB line no text is drawn at all. An edit then isn't where it seems
-  to be. gpui's editor does the same (../editor-test-gpui), so being plain text is not enough.
+- **Without wrapping, very long lines don't work**: the cursor drifts away from the text,
+  several characters at 50 kB, and at the end of a 200 kB line no text is drawn at all.
+  Wrapped lines don't have that. gpui's editor does (../editor-test-gpui).
+- **Searching jumps to the first match in the file**, not to the next one from the cursor.
+- A few things still read a whole long line: double-clicking a word, finding the matching
+  bracket, following a link with Ctrl, and searching for whole words or patterns.
 - **Bracket colours by depth must stay off** (`set_bracket_pair_colorization_enabled`). They
   take time with the square of a line's length: 76 s for that 1 MB line. Rebase has none today.
 - **Mixed line endings are changed on saving**, all to the more common kind, without a word.
