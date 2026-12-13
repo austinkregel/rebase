@@ -23,7 +23,7 @@ use iced_code_editor::{CodeEditor, Message};
 use iced_runtime::user_interface::{Cache, State, UserInterface};
 use iced_runtime::{Action, clipboard, task};
 
-use crate::document::{Document, Position, Request};
+use crate::document::{Document, Piece, Position, Request};
 use crate::source::{Read, Source};
 use crate::{files, look, window as files_in_tabs};
 
@@ -227,7 +227,7 @@ impl Bench {
     /// part and for the frame after that.
     fn serve(&mut self, source: &Source, times: &mut Vec<(Duration, Duration)>) -> Result<()> {
         while let Some(request) = self.document.next_read() {
-            let read = source.read(request.offset, request.length)?;
+            let read = source.read(&request.pieces)?;
             times.push(self.take_in(&request, read)?);
         }
         self.document.error.clone().map_or(Ok(()), |e| Err(e.into()))
@@ -249,7 +249,7 @@ impl Bench {
                 self.send(&[])?;
             }
             let before = self.picture();
-            let read = source.read(request.offset, request.length)?;
+            let read = source.read(&request.pieces)?;
             times.push(self.take_in(&request, read)?);
             let after = self.picture();
             seen += usize::from(is_changed(&before, &after));
@@ -298,14 +298,14 @@ pub fn run(path: &Path, backend: &str) -> Result<()> {
     let lines = text.lines().count();
     let before = memory()?;
 
+    let read = Source { path: path.into(), delay: Duration::ZERO }.read(&[Piece::File(0..text.len() as u64)])?;
     let start = Instant::now();
-    let editor = look::editor(&text, &files::syntax(path));
+    let document = Document::open(read, &files::syntax(path))?;
     let opened = start.elapsed();
-    println!("{}: {} bytes, {lines} lines, {}", path.display(), text.len(), editor.syntax_name());
-    println!("{:<28} {}", "saves what it opened", if editor.content() == text { "yes" } else { "NO, IT CHANGES THE FILE" });
+    println!("{}: {} bytes, {lines} lines, {}", path.display(), text.len(), document.editor.syntax_name());
 
     let renderer = renderer(backend)?;
-    let mut bench = Bench::new(Document::whole(editor), renderer);
+    let mut bench = Bench::new(document, renderer);
 
     println!("{:<28} {:>9.2}", "open", ms(opened));
     println!("{:<28} {:>9.2}", "first frame", ms(bench.send(&[])?));
@@ -361,9 +361,10 @@ pub fn run_in_parts(path: &Path, backend: &str) -> Result<()> {
     let start = Instant::now();
     let document = files_in_tabs::open(&source)?;
     let opened = start.elapsed();
-    let Some(Position { size, .. }) = document.position() else {
+    let size = document.position().size;
+    if !document.is_large() {
         return Err("this file is small enough to be read whole".into());
-    };
+    }
     println!("{}: {size} bytes, {}", path.display(), document.editor.syntax_name());
     let mut bench = Bench::new(document, renderer(backend)?);
     let mut first = Vec::new();
@@ -377,7 +378,7 @@ pub fn run_in_parts(path: &Path, backend: &str) -> Result<()> {
         let mut frames = Vec::new();
         let mut seen = 0;
         for _ in 0..steps {
-            let Some(Position { view, size }) = bench.document.position() else { break };
+            let Position { view, size } = bench.document.position();
             let to = view.start.saturating_add_signed(way * STEP as i64);
             if !bench.document.show_if_loaded(to as f64 / (size - (view.end - view.start)) as f64) {
                 return Err(format!("{to} was not loaded in time").into());
@@ -408,13 +409,27 @@ pub fn run_in_parts(path: &Path, backend: &str) -> Result<()> {
     }
     println!("{:<28} {:>9} MB more than before it was opened", "memory", memory()?.saturating_sub(before));
 
-    if bench.document.why_not_editable().is_none() {
+    // Typing in a part, while the parts around it are loaded too.
+    bench.document.jump(0.5);
+    bench.serve(&source, &mut Vec::new())?;
+    bench.settle()?;
+    bench.click()?;
+    let plain = Modifiers::empty();
+    println!("{:<28} {:>9} {:>9} {:>9}   ms", "", "usual", "95 %", "longest");
+    let typed = "let total = 12; ";
+    bench.many("type", 200, |b, i| b.character(typed.as_bytes()[i % typed.len()].into(), plain))?;
+    bench.many("new line and back", 50, |b, i| b.named(if i % 2 == 0 { Named::Enter } else { Named::Backspace }, plain))?;
+    bench.many("undo and redo", 20, |b, i| b.character(if i % 2 == 0 { 'z' } else { 'y' }, Modifiers::CTRL))?;
+
+    if bench.document.can_load_whole() {
         bench.document.load_whole();
         let mut parts = Vec::new();
         let start = Instant::now();
         bench.serve(&source, &mut parts)?;
-        let (taken, drawn) = parts.pop().unwrap_or_default();
-        println!("{:<28} {:>9.2}   of which {:.1} ms at once at the end, and a frame of {:.1} ms", "loading all of it", ms(start.elapsed()), ms(taken), ms(drawn));
+        let took = ms(start.elapsed());
+        let longest = parts.iter().map(|(taken, drawn)| *taken + *drawn).max().unwrap_or_default();
+        println!("{:<28} {took:>9.2}   in {} parts, the longest {:.1} ms with the frame after it", "loading all of it", parts.len(), ms(longest));
+        bench.many("type then", 100, |b, i| b.character(typed.as_bytes()[i % typed.len()].into(), plain))?;
     }
     Ok(())
 }

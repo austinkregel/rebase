@@ -1,9 +1,11 @@
 # Protocol spec: ranged & partial file I/O (server/agent hand-off)
 
-Status: **spec — client implemented, server/agent pending.** This is the contract
+Status: reading ranges works in the agent, the server and the client. Changing parts of files
+(`file_patch`) is built in the agent and the server, not yet in the client; `editor-test`, the
+trial for a native one, saves this way to files on the same computer. This is the contract
 the control plane (`compute-agent-server`) and agent (`compute-agent`) must
 implement so the Re:Base client can open files of **any size** and edit the
-**achievable subset** of huge files. The client already speaks this protocol
+**achievable subset** of huge files. The client already reads ranges this way
 (`src/services/fileService.ts` `readRange`, wire types in
 `src/transport/types.ts`, capability gate in `src/stores/agents.ts` `supports()`).
 The two Go repos are **independent parallel workstreams**; either capability can
@@ -24,7 +26,7 @@ telephony use. Add a `file` capability whose `features` list the byte-level
 primitives implemented:
 
 ```json
-{ "capabilities": { "file": { "state": "enabled", "features": ["range", "append", "patch"] } } }
+{ "capabilities": { "file": { "state": "enabled", "features": ["range", "patch"] } } }
 ```
 
 The client gates every affordance on this (`supports(clientId, "file")` +
@@ -33,8 +35,8 @@ explicit "redeploy the agent" error **instead of attempting the operation** —
 there is no silent fallback. Absent ⇒ the base whole-file protocol only.
 
 `errorCode` (machine-readable, on any `*_result` with `ok:false`):
-`not_found | is_dir | permission | too_large | range_unsupported |
-stale_precondition | inplace_requires_equal_length | io`.
+`not_found | is_dir | permission | force_required | too_large | stale |
+unsupported | invalid | io`, and from the server `offline`.
 
 ---
 
@@ -55,9 +57,11 @@ file_get_chunk { clientId, requestId, offset, data }   // ≤256 KiB base64
 
 **Result** (new range/EOF metadata):
 ```
-file_get_result { clientId, requestId, ok, path?, size?, error?, errorCode?,
+file_get_result { clientId, requestId, ok, path?, size?, version?, error?, errorCode?,
                   offset?, returned?, eof?, truncated? }
 ```
+- `version` = names this state of the file. It is another one once the file was changed or
+  replaced. Clients only compare it, and send it back with a patch.
 - `size` = **total** file size (stat), or `-1` for unknown/streaming (e.g. `/proc`, a growing file).
 - `offset` = served window start; `returned` = bytes streamed; `eof` = window reached end of file; `truncated` = window cut short by `maxSize`.
 
@@ -72,51 +76,38 @@ file_get_result { clientId, requestId, ok, path?, size?, error?, errorCode?,
 
 ---
 
-## Phase C — partial WRITE (`file_append`, `file_patch`) → edit the achievable subset
+## Phase C — partial WRITE (`file_patch`, `patch` feature)
 
-Editing a huge file without a whole-file rewrite decomposes into three cases:
-
-| Edit | In-place? | Primitive |
-|---|---|---|
-| Append at EOF (logs) | yes, trivially | `file_append` |
-| Same-length overwrite of a byte range | yes (`pwrite`) | `file_patch`, `removeLen == insertLen` |
-| Length-changing middle edit | **no** — tail must move, O(size) | `file_patch` (agent streams temp+rename) |
-
-### `file_append` (cheapest; O(appended))
 ```
-file_append_start  { clientId, requestId, path, size, expectSize?, expectMtime? }
-file_append_chunk  { clientId, requestId, offset, data }   // offset within the appended region
-file_append_finish { clientId, requestId }
-file_append_result { clientId, requestId, ok, path?, size?, error?, errorCode? }
+file_patch_start      { clientId, requestId, path, version, force?,
+                        edits: [ { offset, removeLen, insertLen } ] }
+file_patch_dispatched { clientId, requestId, path }        // from the control plane
+file_patch_ready      { clientId, requestId, path }        // now the text can be sent
+file_patch_chunk      { clientId, requestId, offset, data } // ≤256 KiB base64
+file_patch_finish     { clientId, requestId }
+file_patch_result     { clientId, requestId, ok, path?, size?, version?, error?, errorCode? }
 ```
-Agent opens `O_APPEND`, streams, `fsync`. No whole-file rewrite regardless of file size.
+- `edits[i]`: at `offset`, remove `removeLen` bytes and insert `insertLen` new ones. Offsets count
+  in the file as it was. In order, not overlapping. Expresses append (`offset` = size), insert,
+  remove and replace.
+- `version` (required) = the one from `file_get_result`. If the file is another one by now:
+  `errorCode: "stale"`, and nothing is changed.
+- The chunks carry the inserted bytes of all edits, one after another and in order; their `offset`
+  counts in those bytes. A patch inserts up to 32 MB.
+- A `file_patch_result` with `ok: false` can come at any time, and ends the patch. The one with
+  `ok: true` has the new `version` and `size`, so that the client can go on without reading.
 
-### `file_patch` (general byte-range editor)
-```
-file_patch_start  { clientId, requestId, path,
-                    edits: [ { offset, removeLen, insertLen } ],  // sorted, non-overlapping, ascending
-                    expectSize?, expectMtime?, expectHash?,        // optimistic-concurrency precondition
-                    atomic? }                                      // default true
-file_patch_chunk  { clientId, requestId, editIndex, offset, data } // insert bytes for edits[editIndex]
-file_patch_finish { clientId, requestId }
-file_patch_result { clientId, requestId, ok, path?, size?, newHash?, error?, errorCode? }
-```
-`edits[i] = {offset, removeLen, insertLen}`: at `offset`, delete `removeLen` bytes
-and insert `insertLen` streamed bytes. Expresses append (`offset:size,
-removeLen:0`), same-length overwrite (`removeLen==insertLen`), insert
-(`removeLen:0`), delete (`insertLen:0`), replace (both).
+The agent writes a new file beside the old one and swaps them. That costs a copy on the machine
+(0.2 s for 97 MB), but only what is new goes over the network, and nobody ever sees a
+half-written file. It keeps the owner, permissions, extended attributes and symbolic links. Files
+with hard links are refused (`unsupported`).
 
-**Agent execution:**
-- All edits `removeLen==insertLen` (no shift) **and** `atomic:false` ⇒ in-place `pwrite` per edit — the true "patch without rewriting the file". O(sum insertLen).
-- Any size-changing edit ⇒ stream `[0,firstEdit)`, splice edits in order, to a **temp file in the same dir**, `fsync`, **atomic `rename`** over the original. O(file size) — unavoidable; neither side buffers the whole file in RAM.
-- Reject `atomic:false` on a size-changing edit with `errorCode:"inplace_requires_equal_length"` (a crash mid-shift corrupts the tail irrecoverably).
-
-**Concurrency:** check `expectSize`/`expectMtime` (cheap) and/or `expectHash`
-(strong, O(size)) before applying; on mismatch return `ok:false,
-errorCode:"stale_precondition", size:<current>` so the client tells the user to
-reload rather than blind-overwrite.
-
-**Control plane:** relay the new `file_append_*` / `file_patch_*` families, register `requestId`, emit the dispatched acks.
+Left out from the first draft of this spec:
+- `file_append`: a patch with an edit at the end of the file does the same.
+- Overwriting in place (`atomic: false`): a crash in between would leave a file that is half old
+  and half new.
+- `expectSize`, `expectMtime`, `expectHash`: `version` covers the first two, and reading a file of
+  any size to hash it takes longer than copying it.
 
 ---
 
@@ -124,10 +115,10 @@ reload rather than blind-overwrite.
 
 - **Virtualized editing of a file larger than the client editor can hold in one
   string** — needs a new editor document backend (rope/piece-table over paged
-  bytes), not a protocol change. The client scopes this out; this spec enables
-  *viewing* any size and *editing* the append/same-length subset.
-- **Generic middle-insert without a full rewrite** — fundamentally O(size); the
-  agent's temp+rename path is the honest implementation.
+  bytes), not a protocol change. The native Rebase can do it (`editor-test`); the
+  web-based client scopes it out.
+- **Generic middle-insert without a full rewrite** — fundamentally O(size) on the
+  machine itself; `file_patch` rewrites the file there.
 - **Server-side ranged search** across an unloaded file — a separate future
   primitive (the current `exec` channel can't do it: metacharacters rejected,
   stdout is a frame-bounded string).
