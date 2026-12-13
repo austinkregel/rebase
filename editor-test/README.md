@@ -30,7 +30,7 @@ linter and formatter clean, and an entry in the changelog. Before contributing:
 4. say in it that AI wrote the changes. The project has no rules about that (looked up on
    2026-12-12), and its author does the same.
 
-## What came out (2026-12-12)
+## What came out (2026-12-13)
 
 It is going to be Rebase's editor, with the fixes below. Lines are always wrapped.
 
@@ -42,9 +42,9 @@ for long lines. A laptop will be slower; that has not been measured.
 | --- | --- | --- | --- |
 | Vue component, 901 lines | 1.6 / 2.3 | 76 | 25 |
 | PHP class, 4,162 lines | 2.1 / 3.6 | 364 | 28 |
-| `package-lock.json`, 9,834 lines | 1.1 / 1.7 | 71 | 10 |
-| made-up PHP, 100,807 lines | 3.5 / 6.0 | 363 | 28 |
-| made-up log, 25 MB, 388,773 lines | 4.2 / 5.9 | 175 | 14 |
+| `package-lock.json`, 9,834 lines | 1.1 / 1.7 | 71 | 12 |
+| made-up PHP, 100,807 lines | 3.5 / 6.0 | 363 | 32 |
+| made-up log, 25 MB, 388,773 lines | 4.2 / 5.9 | 175 | 29 |
 
 Files that are one very long line, or nearly:
 
@@ -84,17 +84,25 @@ PHP and Vue are coloured properly, with the crate's `two-face` feature.
 6. **Searching a very long line** drew every match, also far out of view.
 7. **Editing coloured everything below again**, also for undo. Now only what really changes.
 8. **Wrapped rows ran under the scrollbar**, and a few pixels past the edge.
+9. **Plain text after a jump far ahead**, until everything before it was coloured: about 10 s
+   in the 100,807 lines of PHP, 30 s in the 25 MB log. Now the text in view gets colours
+   within 2 to 4 frames, worked out from the lines around it, and the exact ones replace them.
+   In 523 real files of 25 languages 1.3 % of the characters have another colour until then.
+   Minified JavaScript is the weak spot: 16 %, and 12 frames. Text inside a string or comment
+   of hundreds of lines can be wrong too. The frame of the jump itself takes up to 20 ms more
+   for it, which the table above includes.
+10. **Searching jumped to the first match in the file**, not to the next one from the cursor.
+11. **Two cursors that an edit brought to one place** stayed two, and the next Backspace
+    deleted twice.
+12. **Some JavaScript froze the editor for good**: `for (;;) {` with two comments before its
+    end. The mistake is in the grammar of `two-face` 0.5.2; 0.5.3 is now required. The editor
+    has no guard against another grammar with such a mistake.
 
 ### To work around, or to fix
 
 - **Without wrapping, very long lines don't work**: the cursor drifts away from the text,
   several characters at 50 kB, and at the end of a 200 kB line no text is drawn at all.
   Wrapped lines don't have that. gpui's editor does (../editor-test-gpui).
-- **After a jump far ahead, text is plain until everything before it is coloured**: about 10 s
-  in the 100,807 lines of PHP, 30 s in the 25 MB log, and between 1.5 and 5 s in a line of
-  1 MB of JSON. Nothing is held up meanwhile. Quick colours from the surrounding code, replaced
-  by the exact ones, are planned.
-- **Searching jumps to the first match in the file**, not to the next one from the cursor.
 - A few things still read a whole long line: double-clicking a word, finding the matching
   bracket, following a link with Ctrl, and searching for whole words or patterns.
 - **Bracket colours by depth must stay off** (`set_bracket_pair_colorization_enabled`). They
