@@ -14,9 +14,11 @@ const LARGEST: usize = 25 << 20;
 pub fn make(folder: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(folder)?;
     for (name, text) in [
-        ("large.php", php(100_000)),
+        ("large.php", php(2_430_000)),
         ("large.log", log(LARGEST)),
         ("one-line.json", one_line(1 << 20)),
+        ("huge.php", php(97_000_000)),
+        ("huge-line.json", one_line(32_000_000)),
         ("mixed-ends.txt", "one\r\ntwo\nthree\r\nfour\n\n".into()),
     ] {
         std::fs::write(folder.join(name), &text)?;
@@ -25,10 +27,10 @@ pub fn make(folder: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-fn php(lines: usize) -> String {
+fn php(bytes: usize) -> String {
     let mut out = String::from("<?php\n\nnamespace App\\Services;\n\nclass Orders\n{\n");
     for i in 0.. {
-        if out.lines().count() >= lines {
+        if out.len() >= bytes {
             break;
         }
         for j in 0..100 {

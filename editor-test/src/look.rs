@@ -36,7 +36,7 @@ pub fn theme() -> Theme {
     )
 }
 
-fn style() -> Style {
+pub fn style() -> Style {
     Style {
         selection_color: color!(0x1f3a5f),
         syntax_theme_name: Some("base16-ocean.dark"),
@@ -57,7 +57,10 @@ pub fn editor(text: &str, syntax: &str) -> CodeEditor {
     let mut editor = CodeEditor::new(text, syntax);
     editor.set_theme(style());
     editor.set_font(MONO);
-    editor.set_font_size(15.0, true);
+    editor.set_font_size(15.0, false);
+    // 1.4 times the font size, as in Rebase. Whole pixels, so that rows are exactly where they
+    // belong also millions of pixels down: rounding makes them jump by one there.
+    editor.set_line_height(21.0);
     // Always on: a very long line is then read by scrolling down, like many lines.
     editor.set_wrap_enabled(true);
     editor.set_show_whitespace(false);

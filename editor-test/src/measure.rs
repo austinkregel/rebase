@@ -23,13 +23,19 @@ use iced_code_editor::{CodeEditor, Message};
 use iced_runtime::user_interface::{Cache, State, UserInterface};
 use iced_runtime::{Action, clipboard, task};
 
-use crate::{files, look};
+use crate::document::{Document, Position, Request};
+use crate::source::{Read, Source};
+use crate::{files, look, window as files_in_tabs};
 
 const SCALE: f32 = 1.5;
 const SCREEN: Size<u32> = Size::new(2256, 1504); // the Framework 13's
 const SIZE: Size = Size::new(2256.0 / SCALE, 1504.0 / SCALE);
 /// More rounds of messages than this from one event would mean that they never end.
 const MOST_ROUNDS: usize = 50;
+/// After this many frames the text in view has its colours.
+const MOST_FRAMES: usize = 15;
+/// How much is scrolled at a time through a file in parts, in bytes.
+const STEP: u64 = 100_000;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -46,7 +52,7 @@ impl Clipboard for Copied {
 }
 
 struct Bench {
-    editor: CodeEditor,
+    document: Document,
     renderer: Renderer,
     cache: Option<Cache>,
     clipboard: Copied,
@@ -59,6 +65,10 @@ fn element(editor: &CodeEditor) -> Element<'_, Message, Theme, Renderer> {
 }
 
 impl Bench {
+    fn new(document: Document, renderer: Renderer) -> Self {
+        Self { document, renderer, cache: None, clipboard: Copied::default(), busy: false }
+    }
+
     /// Sends events and goes on until the editor has drawn what they led to.
     fn send(&mut self, events: &[Event]) -> Result<Duration> {
         let start = Instant::now();
@@ -70,7 +80,7 @@ impl Bench {
             if drawing {
                 events.push(Event::Window(window::Event::RedrawRequested(Instant::now())));
             }
-            let mut ui = UserInterface::build(element(&self.editor), SIZE, self.cache.take().unwrap_or_default(), &mut self.renderer);
+            let mut ui = UserInterface::build(element(&self.document.editor), SIZE, self.cache.take().unwrap_or_default(), &mut self.renderer);
             let (state, _) = ui.update(&events, cursor, &mut self.renderer, &mut self.clipboard, &mut messages);
             events.clear();
             if drawing && messages.is_empty() {
@@ -83,7 +93,7 @@ impl Bench {
             let mut waiting: VecDeque<Message> = messages.drain(..).collect();
             for _ in 0..MOST_ROUNDS {
                 let Some(message) = waiting.pop_front() else { break };
-                let task = self.editor.update(&message);
+                let task = self.document.update(&message);
                 self.carry_out(task, &mut waiting)?;
             }
             if !waiting.is_empty() {
@@ -102,7 +112,7 @@ impl Bench {
                 None => return Err("a task waits for something".into()),
                 Some(Some(Action::Output(message))) => waiting.push_back(message),
                 Some(Some(Action::Widget(operation))) => {
-                    let mut ui = UserInterface::build(element(&self.editor), SIZE, self.cache.take().unwrap_or_default(), &mut self.renderer);
+                    let mut ui = UserInterface::build(element(&self.document.editor), SIZE, self.cache.take().unwrap_or_default(), &mut self.renderer);
                     let mut next: Option<Box<dyn Operation>> = Some(operation);
                     while let Some(mut operation) = next.take() {
                         ui.operate(&self.renderer, operation.as_mut());
@@ -174,7 +184,7 @@ impl Bench {
 
     fn paint(&mut self) -> Duration {
         let start = Instant::now();
-        self.renderer.screenshot(SCREEN, SCALE, look::theme().palette().background);
+        self.picture();
         start.elapsed()
     }
 
@@ -200,12 +210,70 @@ impl Bench {
         Ok(())
     }
 
+    /// Draws frames until the picture stays the same: how many that takes, and how long the
+    /// longest is.
+    fn coloured(&mut self) -> Result<(usize, Duration)> {
+        let mut pictures = Vec::new();
+        let mut longest = Duration::ZERO;
+        for _ in 0..MOST_FRAMES {
+            longest = longest.max(self.send(&[])?);
+            pictures.push(self.picture());
+        }
+        let last = pictures.last();
+        Ok((pictures.iter().position(|it| Some(it) == last).unwrap_or(0), longest))
+    }
+
+    /// Reads what the document needs, and draws after each part. The times for taking in a
+    /// part and for the frame after that.
+    fn serve(&mut self, source: &Source, times: &mut Vec<(Duration, Duration)>) -> Result<()> {
+        while let Some(request) = self.document.next_read() {
+            let read = source.read(request.offset, request.length)?;
+            times.push(self.take_in(&request, read)?);
+        }
+        self.document.error.clone().map_or(Ok(()), |e| Err(e.into()))
+    }
+
+    fn take_in(&mut self, request: &Request, read: Read) -> Result<(Duration, Duration)> {
+        let start = Instant::now();
+        self.document.received(request, Ok(read));
+        Ok((start.elapsed(), self.send(&[])?))
+    }
+
+    /// Like `serve`, with the text in view coloured before each part. Returns how many of the
+    /// parts visibly changed the picture. That is right where the line numbers get another digit,
+    /// or where the line of a pinned header is dropped.
+    fn serve_unseen(&mut self, source: &Source, times: &mut Vec<(Duration, Duration)>) -> Result<usize> {
+        let mut seen = 0;
+        while let Some(request) = self.document.next_read() {
+            for _ in 0..MOST_FRAMES {
+                self.send(&[])?;
+            }
+            let before = self.picture();
+            let read = source.read(request.offset, request.length)?;
+            times.push(self.take_in(&request, read)?);
+            let after = self.picture();
+            seen += usize::from(is_changed(&before, &after));
+        }
+        Ok(seen)
+    }
+
+    fn picture(&mut self) -> Vec<u8> {
+        self.renderer.screenshot(SCREEN, SCALE, look::theme().palette().background)
+    }
+
     fn jump(&mut self, name: &str, key: Named) -> Result<()> {
         let first = self.named(key, Modifiers::CTRL)?;
         let (frames, all, longest) = self.settle()?;
         println!("{name:<28} {:>9.2}   then {frames} frames to colour, {:.0} ms in all, the longest {:.1} ms", ms(first), ms(all), ms(longest));
         Ok(())
     }
+}
+
+/// Whether more than a thousand pixels differ clearly. Text a few million pixels down the page is
+/// smoothed slightly differently.
+fn is_changed(before: &[u8], after: &[u8]) -> bool {
+    let is_clear = |(a, b): &(&[u8; 4], &[u8; 4])| a.iter().zip(b.iter()).any(|(a, b)| a.abs_diff(*b) > 32);
+    before.as_chunks().0.iter().zip(after.as_chunks().0).filter(is_clear).count() > 1_000
 }
 
 fn ms(d: Duration) -> f64 {
@@ -216,6 +284,13 @@ fn memory() -> Result<u64> {
     let status = std::fs::read_to_string("/proc/self/status")?;
     let line = status.lines().find(|l| l.starts_with("VmRSS:")).ok_or("no VmRSS")?;
     Ok(line.split_whitespace().nth(1).ok_or("no size")?.parse::<u64>()? / 1024)
+}
+
+fn renderer(backend: &str) -> Result<Renderer> {
+    let made = block_on(<Renderer as Headless>::new(look::SANS, 16.0.into(), Some(backend)));
+    let renderer = made.ok_or_else(|| format!("no {backend} renderer here"))?;
+    println!("{:<28} {}", "painted with", renderer.name());
+    Ok(renderer)
 }
 
 pub fn run(path: &Path, backend: &str) -> Result<()> {
@@ -229,9 +304,8 @@ pub fn run(path: &Path, backend: &str) -> Result<()> {
     println!("{}: {} bytes, {lines} lines, {}", path.display(), text.len(), editor.syntax_name());
     println!("{:<28} {}", "saves what it opened", if editor.content() == text { "yes" } else { "NO, IT CHANGES THE FILE" });
 
-    let renderer = block_on(<Renderer as Headless>::new(look::SANS, 16.0.into(), Some(backend))).ok_or_else(|| format!("no {backend} renderer here"))?;
-    println!("{:<28} {}", "painted with", renderer.name());
-    let mut bench = Bench { editor, renderer, cache: None, clipboard: Copied::default(), busy: false };
+    let renderer = renderer(backend)?;
+    let mut bench = Bench::new(Document::whole(editor), renderer);
 
     println!("{:<28} {:>9.2}", "open", ms(opened));
     println!("{:<28} {:>9.2}", "first frame", ms(bench.send(&[])?));
@@ -260,7 +334,7 @@ pub fn run(path: &Path, backend: &str) -> Result<()> {
 
     println!("{:<28} {:>9.2}", "open search", ms(bench.character('f', Modifiers::CTRL)?));
     let start = Instant::now();
-    let task = bench.editor.update(&Message::SearchQueryChanged("order".into()));
+    let task = bench.document.editor.update(&Message::SearchQueryChanged("order".into()));
     let mut waiting = VecDeque::new();
     bench.carry_out(task, &mut waiting)?;
     bench.send(&[])?;
@@ -270,11 +344,77 @@ pub fn run(path: &Path, backend: &str) -> Result<()> {
 
     println!("{:<28} {:>9.2}", "select all", ms(bench.character('a', Modifiers::CTRL)?));
     println!("{:<28} {:>9.2}", "copy", ms(bench.character('c', Modifiers::CTRL)?));
-    let was = bench.editor.content();
+    let was = bench.document.editor.content();
     println!("{:<28} {:>9.2}", "delete all", ms(bench.named(Named::Delete, plain)?));
-    let left = bench.editor.content();
+    let left = bench.document.editor.content();
     println!("{:<28} {}", "nothing is left then", if left.is_empty() { "yes".into() } else { format!("NO: {:?}", &left[..left.len().min(40)]) });
     println!("{:<28} {:>9.2}", "undo that", ms(bench.character('z', Modifiers::CTRL)?));
-    println!("{:<28} {}", "undo gives it all back", if bench.editor.content() == was { "yes" } else { "NO" });
+    println!("{:<28} {}", "undo gives it all back", if bench.document.editor.content() == was { "yes" } else { "NO" });
+    Ok(())
+}
+
+/// Times a file that is read in parts: scrolling through 30 MB of it, jumping around, and
+/// loading all of it.
+pub fn run_in_parts(path: &Path, backend: &str) -> Result<()> {
+    let source = Source { path: path.into(), delay: Duration::ZERO };
+    let before = memory()?;
+    let start = Instant::now();
+    let document = files_in_tabs::open(&source)?;
+    let opened = start.elapsed();
+    let Some(Position { size, .. }) = document.position() else {
+        return Err("this file is small enough to be read whole".into());
+    };
+    println!("{}: {size} bytes, {}", path.display(), document.editor.syntax_name());
+    let mut bench = Bench::new(document, renderer(backend)?);
+    let mut first = Vec::new();
+    println!("{:<28} {:>9.2}", "open", ms(opened));
+    bench.send(&[])?;
+    bench.serve(&source, &mut first)?;
+
+    let steps = (size.min(30 << 20) / STEP) as usize;
+    for (name, way) in [("scrolling down", 1), ("scrolling up", -1)] {
+        let mut parts = Vec::new();
+        let mut frames = Vec::new();
+        let mut seen = 0;
+        for _ in 0..steps {
+            let Some(Position { view, size }) = bench.document.position() else { break };
+            let to = view.start.saturating_add_signed(way * STEP as i64);
+            if !bench.document.show_if_loaded(to as f64 / (size - (view.end - view.start)) as f64) {
+                return Err(format!("{to} was not loaded in time").into());
+            }
+            frames.push(bench.send(&[])?);
+            seen += bench.serve_unseen(&source, &mut parts)?;
+        }
+        let (mut taken, mut drawn): (Vec<_>, Vec<_>) = parts.into_iter().unzip();
+        println!("{name}: {} parts, {seen} of them seen; usual and longest", taken.len());
+        for (name, times) in [("  a frame on the way", &mut frames), ("  taking in a part", &mut taken), ("  the frame after that", &mut drawn)] {
+            times.sort();
+            if let (Some(usual), Some(longest)) = (times.get(times.len() / 2), times.last()) {
+                println!("{name:<28} {:>9.2} {:>9.2}", ms(*usual), ms(*longest));
+            }
+        }
+    }
+
+    println!("jumping: frames until the colours are there, and the longest of them");
+    for at in [0.5, 0.9, 0.2, 0.21, 0.205, 0.7, 1.0, 0.99] {
+        let start = Instant::now();
+        bench.document.jump(at);
+        let is_loaded = !bench.document.is_going();
+        bench.serve(&source, &mut Vec::new())?;
+        let shown = start.elapsed();
+        let (frames, longest) = bench.coloured()?;
+        let what = if is_loaded { "was loaded" } else { "" };
+        println!("  to {at:<23} {:>9.2}   then {frames} frames, {:.1} ms  {what}", ms(shown), ms(longest));
+    }
+    println!("{:<28} {:>9} MB more than before it was opened", "memory", memory()?.saturating_sub(before));
+
+    if bench.document.why_not_editable().is_none() {
+        bench.document.load_whole();
+        let mut parts = Vec::new();
+        let start = Instant::now();
+        bench.serve(&source, &mut parts)?;
+        let (taken, drawn) = parts.pop().unwrap_or_default();
+        println!("{:<28} {:>9.2}   of which {:.1} ms at once at the end, and a frame of {:.1} ms", "loading all of it", ms(start.elapsed()), ms(taken), ms(drawn));
+    }
     Ok(())
 }
