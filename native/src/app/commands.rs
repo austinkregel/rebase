@@ -126,6 +126,10 @@ impl App {
         }
         add("View", "Next Part of the Window", Action::Shortcut(Shortcut::Region { back: false }));
         add("View", "Previous Part of the Window", Action::Shortcut(Shortcut::Region { back: true }));
+        add("View", "Show Notifications", Action::Press(Control::Bell));
+        if !self.notifications.all().is_empty() {
+            add("View", "Clear Notifications", Action::ClearNotifications);
+        }
         if self.has_git() {
             add("Git", "Ask Git Again", Action::Press(Control::Git));
         }

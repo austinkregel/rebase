@@ -11,7 +11,7 @@ use crate::files::Tree;
 use crate::git::Status;
 use crate::look::{self, ACCENT, BODY, GREEN, HOVER, RED, ROUND, SUBTLE, SURFACE, Tool, YELLOW, dot, filled, icon};
 
-const HEIGHT: f32 = 29.0;
+pub const HEIGHT: f32 = 29.0;
 /// The longest name of a project or a branch.
 const WIDEST: f32 = 180.0;
 
@@ -37,9 +37,10 @@ pub fn view(app: &App) -> Element<'_, Message> {
         (_, Some((_, it))) => Some(terminal::place(app, it)),
         (None, None) => app.tree().and_then(Tree::selected_path).map(str::to_owned),
     };
-    let (says, color) = match &app.problem {
-        Some(problem) => (problem.clone(), RED),
-        None => (shown.unwrap_or_default(), SUBTLE),
+    let (says, color) = if app.is_no_path() {
+        ("A path starts at the top, like /srv or C:\\Users".to_owned(), RED)
+    } else {
+        (shown.unwrap_or_default(), SUBTLE)
     };
     line = line.push(container(look::hint(look::short(says.clone(), BODY, color), says)).align_right(Length::Fill).clip(true));
     let unsaved = app.middle.unsaved().count();
@@ -49,7 +50,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let home = look::tool(icon::HOME, "Home", Tool::Medium, ACCENT, app.is_focused(Control::Home), Some(Message::Press(Control::Home)));
     let new = app.is_there().then_some(Message::Press(Control::NewTerminal));
     let terminal = look::tool(icon::NEW_TERMINAL, "New terminal (Ctrl+`)", Tool::Medium, SUBTLE, app.is_focused(Control::NewTerminal), new);
-    let line = line.push(terminal).push(home).spacing(12).align_y(Alignment::Center);
+    let line = line.push(terminal).push(super::notifications::bell(app)).push(home).spacing(12).align_y(Alignment::Center);
     container(line).padding([0, 10]).center_y(HEIGHT).width(Length::Fill).clip(true).style(filled(SURFACE)).into()
 }
 

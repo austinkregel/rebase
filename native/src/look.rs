@@ -94,6 +94,7 @@ pub mod icon {
         ADD = "plus" BOTTOM = "chevron-double-down" CLEAR = "trash" PREVIOUS = "chevron-up" NEW_TERMINAL = "terminal"
         NEW_FILE = "document-plus" NEW_FOLDER = "folder-plus"
         PREVIEW = "eye" SOURCE = "code" PICTURE = "photo" LARGER = "arrows-out" SMALLER = "arrows-in"
+        BELL = "bell" DONE = "check-circle" CAREFUL = "exclamation-triangle" WRONG = "exclamation-circle"
         AGAIN = "arrow-path" UP = "arrow-up" CHARGING = "bolt" OPEN = "chevron-down" CLOSED = "chevron-right" CLOSE = "close"
         BRANCH = "branch" EDIT = "pencil-square" PROJECT = "viewfinder-circle" PROJECTS = "beaker"
         FILE = "document" FILES = "files" FOLD_LEFT = "fold-left" FOLD_RIGHT = "fold-right" FOLDER = "folder"

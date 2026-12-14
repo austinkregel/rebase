@@ -364,7 +364,7 @@ mod tests {
         say(&mut socket, "stats", json!({ "clientId": "m", "data": { "cpu": 5 } }));
         assert!(matches!(heard.next(), Event::Report(machine, _) if machine == "m"));
         say(&mut socket, "alerts", json!({ "clientId": "m", "data": { "alerts": null, "totalCount": 2, "hasCritical": false } }));
-        assert!(matches!(heard.next(), Event::Alerts(_, Alerts { count: 2, has_critical: false })));
+        assert!(matches!(heard.next(), Event::Alerts(_, Alerts { count: 2, has_critical: false, .. })));
     }
 
     #[test]

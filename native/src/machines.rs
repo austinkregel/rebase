@@ -44,12 +44,32 @@ pub struct Battery {
     pub is_charging: bool,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+/// What the log of a machine's system had lately (compute-agent, pkg/sysalerts/sysalerts.go).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Alerts {
+    /// The newest first.
+    #[serde(rename = "alerts")]
+    list: Option<Vec<Alert>>,
     #[serde(rename = "totalCount")]
     pub count: usize,
     pub has_critical: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct Alert {
+    pub severity: String,
+    pub category: String,
+    pub message: String,
+    /// How often it was there.
+    pub count: usize,
+}
+
+impl Alerts {
+    pub fn all(&self) -> &[Alert] {
+        self.list.as_deref().unwrap_or_default()
+    }
 }
 
 impl Machines {
@@ -102,8 +122,8 @@ impl Machines {
         self.figures.get(machine.id()).filter(|_| machine.connected)
     }
 
-    pub fn alerts(&self, machine: &Machine) -> Option<Alerts> {
-        self.alerts.get(machine.id()).copied().filter(|alerts| machine.connected && alerts.count > 0)
+    pub fn alerts(&self, machine: &Machine) -> Option<&Alerts> {
+        self.alerts.get(machine.id()).filter(|alerts| machine.connected && alerts.count > 0)
     }
 }
 
@@ -223,7 +243,7 @@ pub mod tests {
             "disk": [{ "mount": "/boot", "fsname": "x", "used": 1, "avail": 1, "capacity": 99.0 }, { "mount": "/", "capacity": 91.2 }],
             "battery": { "devices": [{ "id": "BAT0", "status": "discharging", "percent": 40.4 }] },
             "thermal": [{ "sensorKey": "a", "temperature": 40.2, "sensorCritical": 45.0 }, { "temperature": 71.8, "sensorHigh": 80.0, "sensorCritical": 100.0 }],
-            "alerts": { "alerts": [], "since": "", "totalCount": 3, "hasCritical": true, "lastScanTime": "" },
+            "alerts": { "alerts": [{ "id": "1", "ts": "", "severity": "critical", "category": "disk_io", "message": "it broke", "source": "kmsg", "count": 2 }], "since": "", "totalCount": 3, "hasCritical": true, "lastScanTime": "" },
             "load": { "1m": 0.5 },
         }));
         assert_eq!(
@@ -236,7 +256,8 @@ pub mod tests {
                 battery: Some(Battery { percent: 40, is_charging: false }),
             }
         );
-        assert_eq!(alerts, Some(Alerts { count: 3, has_critical: true }));
+        let alert = Alert { severity: "critical".into(), category: "disk_io".into(), message: "it broke".into(), count: 2 };
+        assert_eq!(alerts, Some(Alerts { list: Some(vec![alert]), count: 3, has_critical: true }));
         assert!(report(json!({ "thermal": [{ "temperature": 96.0, "sensorHigh": 80.0, "sensorCritical": 100.0 }] })).0.temperature.unwrap().is_hot);
         assert!(report(json!({ "thermal": [{ "temperature": 76.0, "sensorHigh": 80.0 }] })).0.temperature.unwrap().is_hot);
     }

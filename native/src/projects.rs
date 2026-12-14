@@ -57,18 +57,15 @@ impl Projects {
     pub fn load(folder: &Path) -> (Projects, Option<String>) {
         match kept::load(folder, FILE) {
             Ok(list) => (Projects { list: list.unwrap_or_default(), unread: None }, None),
-            Err(Problem::Damaged) => (Projects::default(), Some(format!("The list of projects was damaged. What was in it is in {FILE}.damaged"))),
-            Err(Problem::Unread(why)) => {
-                let says = format!("Your projects can't be read: {why}");
-                (Projects { list: Vec::new(), unread: Some(says.clone()) }, Some(says))
-            }
+            Err(Problem::Damaged) => (Projects::default(), Some(format!("The list was damaged. What was in it is in {FILE}.damaged."))),
+            Err(Problem::Unread(why)) => (Projects { list: Vec::new(), unread: Some(why.clone()) }, Some(why)),
         }
     }
 
     pub fn save(&self, folder: &Path) -> Result<(), String> {
         match &self.unread {
-            Some(why) => Err(why.clone()),
-            None => kept::save(folder, FILE, &self.list).map_err(|e| format!("The projects can't be saved: {e}")),
+            Some(why) => Err(format!("What is in {FILE} can't be read, so it isn't overwritten: {why}")),
+            None => kept::save(folder, FILE, &self.list).map_err(|e| e.to_string()),
         }
     }
 
@@ -197,9 +194,9 @@ pub mod tests {
         let folder = temporary_directory("projects-unread");
         fs::create_dir(folder.join(FILE)).expect("it can be made");
         let (mut projects, problem) = Projects::load(&folder);
-        assert!(problem.is_some_and(|it| it.contains("can't be read")));
+        assert!(problem.is_some());
         projects.add("app", "d".into(), vec![]);
-        assert!(projects.save(&folder).is_err() && folder.join(FILE).is_dir());
+        assert!(projects.save(&folder).is_err_and(|it| it.contains("isn't overwritten")) && folder.join(FILE).is_dir());
         fs::remove_dir(folder.join(FILE)).expect("it is empty");
         fs::write(folder.join(FILE), "[{").expect("it can be written");
         assert!(Projects::load(&folder).1.is_some_and(|it| it.contains("damaged")));

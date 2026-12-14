@@ -4,6 +4,7 @@ mod files;
 mod front;
 mod machines;
 mod middle;
+mod notifications;
 mod palette;
 mod projects;
 mod status;
@@ -26,7 +27,7 @@ const REACH: f32 = 3.0;
 pub fn view(app: &App) -> Element<'_, Message> {
     let body = responsive(move |window| body(app, window.width));
     let window = container(column![body, look::line_across(), status::view(app)]).style(filled(BG));
-    stack![window, front::view(app)].into()
+    stack![window, notifications::showing(app), front::view(app)].into()
 }
 
 fn body(app: &App, window: f32) -> Element<'_, Message> {

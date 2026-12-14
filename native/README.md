@@ -6,8 +6,8 @@ Rebase's own look. The app in the rest of this repository is not touched by it.
 So far: the window with its columns, the machines with how they are doing, their files as a
 tree where they are made, renamed and deleted, opening, editing and saving them in tabs and
 splits, viewers for files that aren't text, terminals in the same tabs, projects, the state
-of git, and a command palette. Next: notifications and settings. What texts are edited with is
-in [docs/editor.md](docs/editor.md).
+of git, a command palette, and notifications. Next: settings. What texts are edited with is in
+[docs/editor.md](docs/editor.md).
 
 ## The window
 
@@ -18,7 +18,7 @@ in [docs/editor.md](docs/editor.md).
 | Projects | In the same column, behind the second button over it: the projects of all servers, with their folders. The third is there while one is open |
 | The middle | The open files and terminals, in tabs. A tab can be dragged to another place among the tabs, or to a side of a part to split it. It stays when another server is chosen |
 | Tools | The terminals that are open, and a button for another one |
-| The line at the bottom | The project that is open, with the way out of it, the connection, the server, the branch and how many files are changed there, the path of the file or whose terminal it is, how many files have changes that aren't saved, and a button for a new terminal |
+| The line at the bottom | The project that is open, with the way out of it, the connection, the server, the branch and how many files are changed there, the path of the file or whose terminal it is, how many files have changes that aren't saved, a button for a new terminal, and the bell with the notifications |
 | Home, at the end of it | Back to Sunday's Home. Rebase stays as it is |
 
 Every column can be folded, and the edges between columns and between parts of the middle
@@ -136,6 +136,20 @@ text that shows. Letters of a name are enough to find it, as long as they are in
 finds "Toggle Servers Sidebar". ↑, ↓, Page Up and Page Down choose, Enter does it, and Esc or
 the same keys close the list.
 
+### Notifications
+
+What went wrong, and when the connection is lost or back, shows at the bottom right. Errors
+stay until they are put away, the others 5 or 8 seconds, and longer while the pointer is on
+one. At most four show at once.
+
+All of them are kept behind the bell, up to 200 and until Rebase ends. Its number says how many
+are new. The alerts of the server that is chosen are in the same list: what its agent found in
+the log of the system, such as a disk that fails or a program that ran out of memory. In the
+list ↑ and ↓ choose one, and Delete removes it.
+
+What can be put right at once is said elsewhere: what is wrong with a name under its field, with
+a path in the line at the bottom, and with a file that can't be saved above its text.
+
 ### Keys
 
 | Key | |
@@ -183,7 +197,8 @@ by name and this one brings along.
 | `viewers.rs`, `viewers/` | files that aren't text: what one is, reading as much of it as is needed, and decoding and drawing it beside the window's own thread |
 | `terminals.rs` | one terminal: what it is doing, and when it can be told to go to a folder. The terminal itself is the kit's |
 | `git.rs` | what git says about a folder, and when to ask it |
-| `front.rs` | what is in front of the window: menus, questions and the command palette |
+| `front.rs` | what is in front of the window: menus, questions, the command palette and the list of notifications |
+| `notifications.rs` | what happened: how long each shows, and what is new |
 | `palette.rs`, `app/commands.rs` | the command palette: finding a command, and which there are |
 | `input.rs` | keys and clicks |
 | `around.rs` | a widget for what iced's own don't tell |

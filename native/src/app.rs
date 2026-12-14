@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::time::Instant;
 
+use iced::advanced::widget::Id;
 use iced::widget::operation::{self, AbsoluteOffset, RelativeOffset};
 use iced::{Point, Rectangle, Subscription, Task, clipboard, event};
 use sunday_kit::account::Access;
@@ -26,6 +27,7 @@ use crate::layout::{Layout, Part, Side};
 use crate::look;
 use crate::machines::Machines;
 use crate::middle::{self, Middle, Out};
+use crate::notifications::{self, Level, Notifications};
 use crate::panes::{Pane, TabId};
 use crate::paths;
 use crate::projects::{Does, Projects};
@@ -47,6 +49,8 @@ pub const ANSWER: &str = "answer";
 /// The field in the palette, and its list.
 pub const PALETTE: &str = "palette";
 pub const COMMANDS: &str = "commands";
+/// The list behind the bell.
+pub const NOTIFICATIONS: &str = "notifications";
 /// The fields for a project's name, and for a folder of it.
 pub const PROJECT: &str = "project";
 pub const FOLDER: &str = "folder";
@@ -93,6 +97,8 @@ pub enum Control {
     /// The button in the line above a text.
     Act,
     NewTerminal,
+    /// The notifications.
+    Bell,
     /// The field for what is looked for in a terminal.
     Find,
     /// The field in a question that is in front of the window, and that of the palette.
@@ -183,6 +189,7 @@ pub enum Message {
     /// After a click, whether it was in this field.
     InField(Control, bool),
     HomeShown(Result<(), String>),
+    Notification(notifications::Message),
 }
 
 pub struct App {
@@ -226,8 +233,9 @@ pub struct App {
     /// How far down the tree is, and how much of it shows.
     pub top: f32,
     pub height: Cell<f32>,
-    /// Something that went wrong, for the line at the bottom.
-    pub problem: Option<String>,
+    /// Enter was pressed on a path that isn't one.
+    is_bad_path: bool,
+    pub notifications: Notifications,
 }
 
 struct Asked {
@@ -239,7 +247,7 @@ struct Asked {
 
 impl App {
     pub fn new(access: Access, teller: Option<Teller>, scale: f32) -> App {
-        let (mut layout, problem) = Layout::load(&access.state_directory);
+        let (mut layout, no_layout) = Layout::load(&access.state_directory);
         let (projects, no_projects) = Projects::load(&access.state_directory);
         let is_there = |id: &String| projects.get(id).is_some();
         layout.chosen.take_if(|id| !is_there(id));
@@ -282,8 +290,14 @@ impl App {
             at: None,
             top: 0.0,
             height: Cell::new(0.0),
-            problem: no_projects.or(problem),
+            is_bad_path: false,
+            notifications: Notifications::default(),
         };
+        for (title, why) in [("The last layout can't be read", no_layout), ("Your projects can't be read", no_projects)] {
+            if let Some(why) = why {
+                app.tell(Level::Error, title, why, "Rebase");
+            }
+        }
         for (machine, place) in &app.layout.places {
             app.trees.insert(Of::Machine(machine.clone()), Tree::new(place.clone()));
         }
@@ -295,10 +309,18 @@ impl App {
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
-        Subscription::batch([
-            Subscription::run_with(self.access.clone(), connection::start).map(Message::Connection),
-            event::listen_with(input::read),
-        ])
+        let ticks = self.notifications.is_counting().then(|| iced::time::every(notifications::TICK).map(|now| Message::Notification(notifications::Message::Tick(now))));
+        let all = [Subscription::run_with(self.access.clone(), connection::start).map(Message::Connection), event::listen_with(input::read)];
+        Subscription::batch(all.into_iter().chain(ticks))
+    }
+
+    /// Shows something that happened, and keeps it.
+    fn tell(&mut self, level: Level, title: impl Into<String>, body: impl Into<String>, source: &'static str) {
+        self.notifications.tell(level, title.into(), body.into(), source);
+        if matches!(self.front, Some(Front::Notifications(_))) {
+            // It shows there.
+            self.notifications.read();
+        }
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
@@ -309,10 +331,6 @@ impl App {
         let shown = self.showing();
         let mut line = self.line_in_view();
         let mut task = Task::none();
-        if matches!(message, Message::Press(_) | Message::Machine(_) | Message::Entry(..) | Message::Project(_)) {
-            // It has been there to read long enough.
-            self.problem = None;
-        }
         match message {
             Message::Connection(event) => self.hear(event),
             Message::Key(key) => {
@@ -457,7 +475,9 @@ impl App {
                 keyboard = self.keyboard();
             }
             Message::InField(control, false) => self.focus = self.focus.filter(|focus| *focus != control),
-            Message::HomeShown(result) => self.problem = result.err().map(|why| format!("Sunday can't show Home: {why}")),
+            Message::HomeShown(Ok(())) => {}
+            Message::HomeShown(Err(why)) => self.tell(Level::Error, "Can't show Home", why, "Sunday"),
+            Message::Notification(message) => self.notifications.update(message),
         }
         let settled = self.settle();
         self.ask_git();
@@ -529,7 +549,7 @@ impl App {
                 Out::Start(id, start) => tasks.push(self.start(id, start)),
                 Out::End(start) => self.end(start),
                 Out::Find => self.focus = Some(Control::Find),
-                Out::Problem(problem) => self.problem = Some(problem),
+                Out::Tell(level, title, body, source) => self.tell(level, title, body, source),
                 Out::Changed => is_changed = true,
                 Out::Touched(machine) => self.git.is_old(&machine),
             }
@@ -577,7 +597,7 @@ impl App {
         if self.answers(&start.machine) {
             self.follow(start).0.wishes.send(Wish::End);
         } else {
-            self.problem = Some("The terminal goes on: its machine can't be told to end it now".into());
+            self.tell(Level::Warning, "The terminal goes on", middle::NOT_ENDED, "Terminal");
         }
     }
 
@@ -594,7 +614,7 @@ impl App {
             None => Err("This server is gone from your account".into()),
         };
         if let Err(why) = can_open {
-            self.problem = Some(why);
+            self.tell(Level::Error, "Can't open a terminal", why, "Terminal");
             return;
         }
         match user.as_deref().map(str::trim) {
@@ -649,7 +669,10 @@ impl App {
             let naming = |app: &App| app.trees[&of].naming().and_then(|naming| naming.problem.clone());
             if naming(self).is_none() {
                 self.named(of.clone());
-                self.problem = naming(self).or(self.problem.take());
+                if let Some(why) = naming(self) {
+                    let is_rename = self.trees[&of].naming().is_some_and(|naming| matches!(naming.named, Named::Rename { .. }));
+                    self.tell(Level::Error, if is_rename { "Not renamed" } else { "Not made" }, why, "Files");
+                }
             }
             let tree = self.trees.get_mut(&of).expect("it is there");
             if tree.naming().is_some_and(|naming| !naming.is_asked) {
@@ -658,16 +681,13 @@ impl App {
         }
         self.leave_edit();
         if self.focus != Some(Control::Path) {
-            if self.is_no_path() {
-                self.problem = None;
-            }
-            self.typed = None;
+            (self.typed, self.is_bad_path) = (None, false);
         }
     }
 
     /// Whether what was typed isn't a path.
     pub fn is_no_path(&self) -> bool {
-        self.problem.is_some() && self.typed.as_deref().is_some_and(|typed| paths::tidy(typed).is_none())
+        self.is_bad_path && self.typed.as_deref().is_some_and(|typed| paths::tidy(typed).is_none())
     }
 
     fn hear(&mut self, event: Event) {
@@ -676,6 +696,12 @@ impl App {
             Event::State(state) => {
                 if state != State::Connected {
                     self.there.clear();
+                }
+                match (&self.state, &state) {
+                    // Why is in the line above the middle.
+                    (State::Connected, State::Lost(_)) => self.tell(Level::Warning, "Connection lost", "The connection to the server dropped. Reconnecting…", "Connection"),
+                    (State::Connecting | State::Lost(_) | State::SignedOut, State::Connected) => self.tell(Level::Success, "Connected", "", "Connection"),
+                    _ => {}
                 }
                 self.state = state;
             }
@@ -1003,7 +1029,7 @@ impl App {
                     Change::Rename { .. } => "rename",
                     Change::Delete { .. } => "delete",
                 };
-                self.problem = Some(format!("Can't {does} {}: {why}", paths::name(change.path())));
+                self.tell(Level::Error, format!("Can't {does} {}", paths::name(change.path())), why, "Files");
             }
         }
     }
@@ -1051,14 +1077,14 @@ impl App {
             }
         }
         if let Err(why) = self.layout.save(&self.access.state_directory) {
-            log::error!("{why}");
-            self.problem = Some(why);
+            log::error!("the layout can't be saved: {why}");
+            self.tell(Level::Error, "What is open can't be remembered", why, "Rebase");
         }
         let sessions = self.middle.sessions();
         if self.kept.as_ref() != Some(&sessions) {
             if let Err(why) = terminal::keep(&self.access.state_directory, &sessions) {
                 log::error!("{why}");
-                self.problem = Some(why);
+                self.tell(Level::Error, "The open terminals can't be remembered", why, "Rebase");
             }
             self.kept = Some(sessions);
         }
@@ -1068,12 +1094,11 @@ impl App {
         let Some(typed) = self.typed.take() else { return };
         match paths::tidy(&typed) {
             Some(path) => {
-                self.problem = None;
+                self.is_bad_path = false;
                 self.change_tree(|tree| tree.go(path));
             }
             None => {
-                self.problem = Some("A path starts at the top, like /srv or C:\\Users".into());
-                self.typed = Some(typed);
+                (self.typed, self.is_bad_path) = (Some(typed), true);
             }
         }
     }
@@ -1127,11 +1152,14 @@ impl App {
         if self.has_git() {
             controls.push(Control::Git);
         }
-        controls.push(Control::Home);
+        controls.extend([Control::Bell, Control::Home]);
         controls
     }
 
     fn key(&mut self, key: Key) -> Task<Message> {
+        if let Some(Front::Notifications(chosen)) = self.front {
+            return self.key_in_notifications(key, chosen);
+        }
         if let Some(front) = &mut self.front {
             match key {
                 Key::Tab { back } => front.step(if back { Towards::Up } else { Towards::Down }),
@@ -1228,6 +1256,31 @@ impl App {
         Task::none()
     }
 
+    fn key_in_notifications(&mut self, key: Key, chosen: Option<u64>) -> Task<Message> {
+        let all = self.notifications.all();
+        let to = match key {
+            Key::Escape => {
+                self.front = None;
+                return Task::none();
+            }
+            Key::Page { back } => return around::scroll(NOTIFICATIONS, Scroll::Page { back }),
+            // Those of the machine are over them.
+            Key::Towards(Towards::First) => return around::scroll(NOTIFICATIONS, Scroll::Start),
+            Key::Towards(Towards::Last) => all.last().map(|it| it.id),
+            Key::Towards(Towards::Up) | Key::Tab { back: true } => self.notifications.beside(chosen, true),
+            Key::Towards(Towards::Down) | Key::Tab { back: false } => self.notifications.beside(chosen, false),
+            Key::Delete => {
+                let Some(id) = chosen else { return Task::none() };
+                let next = self.notifications.beside(chosen, false).filter(|next| *next != id).or_else(|| self.notifications.beside(chosen, true)).filter(|next| *next != id);
+                self.notifications.update(notifications::Message::Drop(id));
+                next
+            }
+            Key::Towards(Towards::In | Towards::Out) | Key::Enter | Key::Menu | Key::Rename => return Task::none(),
+        };
+        self.front = Some(Front::Notifications(to));
+        to.map_or_else(Task::none, |id| around::scroll_to(NOTIFICATIONS, card(id)))
+    }
+
     fn shortcut(&mut self, shortcut: Shortcut) -> Task<Message> {
         if shortcut == Shortcut::Palette && matches!(self.front, Some(Front::Palette(_))) {
             self.front = None;
@@ -1286,7 +1339,7 @@ impl App {
             Control::Part(_) | Control::ProjectName | Control::ProjectFolder | Control::SaveProject | Control::CancelProject => Some(Side::Files),
             Control::NewProject | Control::RenameProject | Control::LeaveProject => Some(Side::Files),
             Control::Fold(side) => Some(side),
-            Control::Project | Control::Git | Control::Home | Control::SignIn | Control::Text | Control::Act | Control::NewTerminal | Control::Find | Control::Answer | Control::Palette => None,
+            Control::Project | Control::Git | Control::Home | Control::SignIn | Control::Text | Control::Act | Control::NewTerminal | Control::Bell | Control::Find | Control::Answer | Control::Palette => None,
         }
     }
 
@@ -1373,6 +1426,7 @@ impl App {
                 self.focus = Some(control);
                 return self.press(control);
             }
+            Action::ClearNotifications => self.notifications.update(notifications::Message::Clear),
             // First the keyboard goes back to where it was. A new terminal is on the machine of the
             // one that has it, and some commands of the editor give it to a field of their own.
             Action::Shortcut(shortcut) => return self.settle().chain(self.shortcut(shortcut)),
@@ -1433,6 +1487,10 @@ impl App {
                 }
             }
             Control::NewTerminal => self.new_terminal(),
+            Control::Bell => {
+                self.notifications.read();
+                self.front = Some(Front::Notifications(None));
+            }
             Control::Part(part) => self.show_part(part),
             Control::NewProject => self.begin_project(),
             Control::RenameProject => {
@@ -1484,6 +1542,11 @@ impl App {
     }
 }
 
+/// A notification in the list.
+pub fn card(id: u64) -> Id {
+    Id::from(format!("notification {id}"))
+}
+
 /// How high these lines are together.
 pub fn height(lines: &[Line<'_>]) -> f32 {
     lines.iter().map(Line::height).sum()
@@ -1524,6 +1587,11 @@ pub mod tests {
     pub fn connected(app: &mut App) {
         hear(app, Event::State(State::Connected));
         hear(app, Event::Machines(vec![machine("d", "den", true), machine("s", "studio", true), machine("a", "attic", false)]));
+    }
+
+    /// The newest notification.
+    pub fn told(app: &App) -> String {
+        app.notifications.all().first().map(|it| format!("{}: {}", it.title, it.body)).unwrap_or_default()
     }
 
     /// What is asked next, besides of git: every place has that asked about it.
@@ -1627,11 +1695,10 @@ pub mod tests {
         asked(&mailbox);
         let _ = app.update(Message::Typed("srv".into()));
         let _ = app.update(Message::Go);
-        assert!(app.problem.is_some() && app.typed.as_deref() == Some("srv"), "it can be corrected");
-        assert!(app.is_no_path());
+        assert!(app.is_no_path() && app.typed.as_deref() == Some("srv"), "it can be corrected");
         let _ = app.update(Message::Typed("/srv/www/".into()));
         let _ = app.update(Message::Go);
-        assert_eq!((app.problem.as_deref(), app.typed.as_deref()), (None, None));
+        assert_eq!((app.is_no_path(), app.typed.as_deref()), (false, None));
         assert_eq!(asked(&mailbox), ["d:/srv/www"]);
         let _ = app.update(Message::Press(Control::Up));
         assert_eq!(app.tree().and_then(Tree::root), Some("/srv"));
@@ -1645,7 +1712,7 @@ pub mod tests {
         let _ = app.update(Message::Typed("half".into()));
         let _ = app.update(Message::Go);
         let _ = app.update(Message::Key(Key::Tab { back: true }));
-        assert_eq!((app.typed.as_deref(), app.problem.as_deref()), (None, None), "what was wrong with it went with it");
+        assert_eq!((app.typed.as_deref(), app.is_no_path(), app.is_bad_path), (None, false, false), "what was wrong with it went with it");
     }
 
     #[test]
@@ -1663,6 +1730,7 @@ pub mod tests {
             Control::Part(Part::Files),
             Control::Part(Part::Projects),
             Control::Fold(Side::Tools),
+            Control::Bell,
             Control::Home,
             Control::Fold(Side::Machines),
         ];
@@ -1816,7 +1884,7 @@ pub mod tests {
         let _ = app.update(Message::Shortcut(Shortcut::Save, Reach::NotInTerminals));
         let Some(Command::Patch { id, .. }) = next(&mailbox) else { panic!("it is saved") };
         hear(&mut app, Event::Answer(Answer::Patched { id, answer: Err(NotSaved::Protected) }));
-        app.focus = Some(Control::Home);
+        app.focus = Some(Control::Bell);
         key(&mut app, Key::Tab { back: true });
         assert_eq!(app.focus, Some(Control::NewTerminal));
         while app.focus != Some(Control::Act) {
@@ -1855,8 +1923,52 @@ pub mod tests {
             Front::Menu(menu) => menu.items.iter().find(|item| item.label == label && !item.is_off).map(|item| item.action.clone()),
             Front::Question(question) => question.answers.iter().find(|(it, ..)| it == label).map(|(.., action)| action.clone()),
             Front::Palette(palette) => palette.found().find(|it| it.name == label).map(|it| it.action.clone()),
+            Front::Notifications(_) => None,
         };
         let _ = app.update(Message::Choose(action.expect("it is offered")));
+    }
+
+    #[test]
+    fn the_connection_is_told_about() {
+        let (mut app, _mailbox) = app("app-told");
+        let titles = |app: &App| app.notifications.showing().map(|it| it.title.clone()).collect::<Vec<_>>();
+        connected(&mut app);
+        assert_eq!(titles(&app), ["Connected"]);
+        for why in ["the server is gone", "still gone"] {
+            hear(&mut app, Event::State(State::Lost(why.into())));
+        }
+        assert_eq!((titles(&app).len(), told(&app).as_str()), (2, "Connection lost: The connection to the server dropped. Reconnecting…"), "only once");
+        hear(&mut app, Event::State(State::Connected));
+        assert_eq!(titles(&app), ["Connected", "Connection lost", "Connected"]);
+    }
+
+    #[test]
+    fn notifications_are_kept_behind_the_bell() {
+        let (mut app, _mailbox) = with_files("app-bell");
+        for name in ["a", "b", "c"] {
+            app.tell(Level::Error, name, "", "Test");
+        }
+        let count = app.notifications.all().len();
+        assert_eq!(app.notifications.unread(), count);
+        let _ = app.update(Message::Press(Control::Bell));
+        assert!(app.notifications.unread() == 0 && app.notifications.showing().count() == 0 && !app.middle.is_typing());
+        // What comes meanwhile is in the list at once, and nowhere else.
+        app.tell(Level::Warning, "d", "", "Test");
+        assert!(app.notifications.unread() == 0 && app.notifications.showing().count() == 0);
+        let chosen = |app: &App| {
+            let Some(Front::Notifications(chosen)) = app.front else { panic!("the list") };
+            chosen.map(|id| app.notifications.all().iter().find(|it| it.id == id).expect("it is there").title.clone())
+        };
+        key(&mut app, Key::Delete);
+        assert_eq!((chosen(&app), app.notifications.all().len()), (None, count + 1), "none is chosen yet");
+        for (pressed, at) in [(Key::Towards(Towards::Down), "d"), (Key::Tab { back: false }, "c"), (Key::Delete, "b"), (Key::Towards(Towards::Up), "d"), (Key::Towards(Towards::Last), "Connected"), (Key::Delete, "a")] {
+            key(&mut app, pressed);
+            assert_eq!(chosen(&app).as_deref(), Some(at), "{pressed:?}");
+        }
+        (0..3).for_each(|_| key(&mut app, Key::Delete));
+        assert!(app.notifications.all().is_empty() && chosen(&app).is_none());
+        key(&mut app, Key::Escape);
+        assert!(app.front.is_none());
     }
 
     fn naming(app: &App) -> Option<&crate::files::Naming> {
@@ -1931,13 +2043,13 @@ pub mod tests {
             let is_made = answer.is_ok();
             changed(&mut app, id, answer);
             assert_eq!((naming(&app), app.focus, shown(&app).as_deref()), (None, None, Some("/b.txt")), "nobody is called back");
-            assert_eq!(app.problem.as_deref().is_some_and(|it| it.contains("make e: no space")), !is_made);
+            assert_eq!(told(&app) == "Can't make e: no space", !is_made, "{}", told(&app));
         }
         // What can't be a name isn't asked for, and the next one begins empty.
         let _ = app.update(Message::Press(Control::NewFile));
         let _ = app.update(Message::Naming("a/b".into()));
         let _ = app.update(Message::Press(Control::NewFolder));
-        assert!(app.changes.is_empty() && app.problem.is_some());
+        assert!(app.changes.is_empty() && told(&app).starts_with("Not made: "), "{}", told(&app));
         assert_eq!(naming(&app).map(|it| (it.typed.as_str(), it.kind)), Some(("", Kind::Dir)));
         // On another machine, too.
         let _ = app.update(Message::Naming("f".into()));
@@ -1972,7 +2084,7 @@ pub mod tests {
         let _ = app.update(Message::TreeMenu(None, Point::ORIGIN));
         let (id, ..) = change(&mailbox);
         changed(&mut app, id, Err(NotChanged::Protected));
-        assert!(matches!(app.front, Some(Front::Menu(_))) && app.problem.as_deref().is_some_and(|it| it.contains("protects")));
+        assert!(matches!(app.front, Some(Front::Menu(_))) && told(&app).contains("protects"));
     }
 
     #[test]
@@ -2000,7 +2112,7 @@ pub mod tests {
         choose(&mut app, "Delete");
         let (id, ..) = change(&mailbox);
         changed(&mut app, id, failed("it is busy"));
-        assert!(app.problem.as_deref() == Some("Can't delete a.txt: it is busy") && app.middle.shown().is_some());
+        assert!(told(&app) == "Can't delete a.txt: it is busy" && app.middle.shown().is_some());
     }
 
     #[test]

@@ -22,6 +22,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         })
         .into(),
         Some(Front::Palette(it)) => super::palette::view(it),
+        Some(Front::Notifications(chosen)) => super::notifications::all(app, *chosen),
         Some(Front::Question(it)) => {
             let dark = Color { a: 0.4, ..Color::BLACK };
             opaque(container(question(it, app.is_by_key())).center(Length::Fill).padding(16).style(look::filled(dark)))

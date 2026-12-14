@@ -6,6 +6,7 @@ use super::{App, Control, ROW};
 use crate::files::{Of, Row, Towards, Tree, What};
 use crate::front::{Action, Front, Item, Menu, Question};
 use crate::layout::{Part, Side};
+use crate::notifications::Level;
 use crate::paths;
 use crate::projects::{Does, Project};
 
@@ -353,7 +354,7 @@ impl App {
             }
             Does::Add { id, folder } => match self.projects.add_folder(&id, &folder) {
                 Ok(()) => self.folders_changed(&id),
-                Err(why) => self.problem = Some(why),
+                Err(why) => self.tell(Level::Error, "Folder not added", why, "Projects"),
             },
             Does::Remove { id, folder } => {
                 self.projects.remove_folder(&id, &folder);
@@ -381,8 +382,8 @@ impl App {
 
     pub(super) fn save_projects(&mut self) {
         if let Err(why) = self.projects.save(&self.access.state_directory) {
-            log::error!("{why}");
-            self.problem = Some(why);
+            log::error!("the projects can't be saved: {why}");
+            self.tell(Level::Error, "Your projects can't be saved", why, "Projects");
         }
     }
 
@@ -538,7 +539,8 @@ impl App {
             if let Some(Edit { problem: Some(why), .. }) = self.edit.take()
                 && !was_wrong
             {
-                self.problem = Some(why);
+                // A name is always taken.
+                self.tell(Level::Error, "Folder not added", why, "Projects");
             }
         }
     }
@@ -564,7 +566,8 @@ mod tests {
 
     use super::*;
     use crate::app::Message;
-    use crate::app::tests::{app, change, changed, choose, connected, hear, key, next, tree_menu, typed, with_files};
+    use crate::notifications;
+    use crate::app::tests::{app, change, changed, choose, connected, hear, key, next, told, tree_menu, typed, with_files};
     use crate::connection::{Answer, Change, Command, Event};
     use crate::files::tests::entries;
     use crate::input::{Key, Reach, Shortcut};
@@ -730,13 +733,13 @@ mod tests {
         assert_eq!((shown(&app)[7..].to_vec(), app.focus), (vec![" [data]".to_owned(), " !".into()], Some(Control::ProjectFolder)));
         // Going on to something else gives up what can't be, and takes what can.
         send(&mut app, Message::InField(Control::ProjectFolder, false));
-        assert_eq!((shown(&app)[7..].to_vec(), app.problem.as_deref()), (vec![" none".to_owned()], None));
+        assert_eq!((shown(&app)[7..].to_vec(), told(&app).as_str()), (vec![" none".to_owned()], "Connected: "));
         for (folder, is_taken) in [("data", false), ("/data", true)] {
-            app.problem = None;
+            send(&mut app, Message::Notification(notifications::Message::Clear));
             send(&mut app, Message::Choose(Action::Project(Does::AddFolder(ids[1].clone()))));
             send(&mut app, Message::ProjectFolder(folder.into()));
             send(&mut app, Message::InField(Control::ProjectFolder, false));
-            assert_eq!((app.edit.is_none(), app.problem.is_none()), (true, is_taken));
+            assert_eq!((app.edit.is_none(), app.notifications.all().is_empty()), (true, is_taken));
         }
         assert_eq!(shown(&app)[7..], [" /data", "  …"]);
         app.choose_project(&ids[0]);
@@ -792,7 +795,7 @@ mod tests {
         let folder = |app: &App| app.open_one().filter(|it| Some(it.machine.as_str()) == app.machine()).and_then(|it| it.folders.first().cloned());
         assert_eq!(folder(&app).as_deref(), Some("/srv/app"));
         send(&mut app, Message::Shortcut(Shortcut::Terminal, Reach::Everywhere));
-        assert!(app.problem.as_deref().is_some_and(|it| it.starts_with("den doesn't open terminals")), "{:?}", app.problem);
+        assert!(told(&app).starts_with("Can't open a terminal: den doesn't open terminals"), "{}", told(&app));
         app.choose("s");
         assert_eq!(folder(&app), None, "that folder is on another machine");
     }

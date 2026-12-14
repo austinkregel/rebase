@@ -18,9 +18,11 @@ use sunday_kit::terminal::{self, Happening, Wish};
 use crate::around::{self, Scroll};
 use crate::bar::Moved;
 use crate::connection::{Answer, Command};
+use crate::document::NotSaved;
 use crate::files::Towards;
 use crate::front::{Action, Item, Kind, Menu, Question};
 use crate::look;
+use crate::notifications::Level;
 use crate::panes::{Pane, Panes, Place, Saved, TabId};
 use crate::paths;
 use crate::tabs::{Act, Notice, Tab, is_click};
@@ -98,6 +100,9 @@ pub fn heading(id: TabId, anchor: &str) -> Id {
     Id::from(format!("tab {} #{anchor}", id.0))
 }
 
+/// Why a terminal isn't gone with its tab.
+pub const NOT_ENDED: &str = "Its machine can't be told to end it now.";
+
 /// What the rest of the window has to do.
 #[derive(Debug)]
 pub enum Out {
@@ -112,7 +117,7 @@ pub enum Out {
     End(Start),
     /// The keyboard is for the field to look for something in a terminal.
     Find,
-    Problem(String),
+    Tell(Level, String, String, &'static str),
     /// What is remembered between starts is different.
     Changed,
     /// Files of this machine can be different: one was saved, or a command has ended.
@@ -454,9 +459,17 @@ impl Middle {
                 }
                 if closes {
                     self.drop_tabs(&[id]);
-                } else if answer.is_err() {
-                    // The person has to see why.
+                } else if let Err(why) = answer {
+                    // The person has to see why. A file of another project doesn't show.
                     self.panes.show(id);
+                    if !self.panes.visible().iter().any(|(_, shown)| *shown == id) {
+                        let why = match why {
+                            NotSaved::Protected => "The system needs this folder, so a mistake there can break the machine.".into(),
+                            NotSaved::Stale => "Something else changed the file meanwhile.".into(),
+                            NotSaved::Failed(why) => why,
+                        };
+                        self.out.push(Out::Tell(Level::Error, format!("Can't save {}", paths::name(&file.1)), why, "Files"));
+                    }
                 }
             }
             Answer::Listed { .. } | Answer::Changed { .. } | Answer::Git(..) => unreachable!("the middle doesn't ask for that: {answer:?}"),
@@ -762,7 +775,7 @@ impl Middle {
                     return self.update(Message::Editor(id, command.message));
                 }
             }
-            Action::Machine(_) | Action::Press(_) | Action::Shortcut(_) | Action::Nothing | Action::Copy(_) | Action::Open(_) | Action::Name(_) | Action::Delete(_) | Action::Change { .. } | Action::Terminal { .. } | Action::Project(_) | Action::ReadAgain(_) => {}
+            Action::ClearNotifications | Action::Machine(_) | Action::Press(_) | Action::Shortcut(_) | Action::Nothing | Action::Copy(_) | Action::Open(_) | Action::Name(_) | Action::Delete(_) | Action::Change { .. } | Action::Terminal { .. } | Action::Project(_) | Action::ReadAgain(_) => {}
         }
         Task::none()
     }
@@ -853,7 +866,7 @@ impl Middle {
             Some(_) => {}
             None => {
                 if matches!(it.state, terminal::State::Reconnecting { .. } | terminal::State::SignedOut { .. }) {
-                    self.out.push(Out::Problem(format!("{} goes on: its machine can't be told to end it now", it.name())));
+                    self.out.push(Out::Tell(Level::Warning, format!("{} goes on", it.name()), NOT_ENDED.into(), "Terminal"));
                 }
                 it.wish(Wish::End);
             }
@@ -1001,7 +1014,7 @@ pub mod tests {
     use iced::widget::pane_grid::Split;
 
     use super::*;
-    use crate::document::{NotSaved, Read, Saved as Written};
+    use crate::document::{Read, Saved as Written};
     use crate::tabs::tests::{change, read};
 
     fn there() -> BTreeSet<String> {
@@ -1103,6 +1116,18 @@ pub mod tests {
         let [save] = saves(&mut middle)[..] else { panic!("one") };
         middle.hear(Answer::Patched { id: save, answer: Ok(Written { size: 6, version: "v1".into() }) });
         assert!(answer(&mut middle).is_empty(), "not while it doesn't show");
+        // A file that can't be saved shows why above its text, and one that doesn't show is told about.
+        for (project_, told) in [(None, 0), (project("p"), 1)] {
+            middle.go_to(None);
+            type_in(&mut middle, "b");
+            let b = middle.panes.shown().expect("b");
+            middle.save_tab(b, false);
+            let [save] = saves(&mut middle)[..] else { panic!("one") };
+            middle.go_to(project_);
+            middle.hear(Answer::Patched { id: save, answer: Err(NotSaved::Failed("no space".into())) });
+            let tells = middle.out().into_iter().filter(|it| matches!(it, Out::Tell(_, title, why, _) if title == "Can't save b" && why == "no space"));
+            assert_eq!(tells.count(), told);
+        }
         middle.go_to(project("p"));
         assert_eq!(answer(&mut middle), ["/b"]);
         // The next start has all of it.

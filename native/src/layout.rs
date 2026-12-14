@@ -121,13 +121,13 @@ impl Layout {
     pub fn load(folder: &Path) -> (Layout, Option<String>) {
         match kept::load(folder, FILE) {
             Ok(layout) => (layout.unwrap_or_default(), None),
-            Err(Problem::Damaged) => (Layout::default(), Some("The last layout was damaged, so this is a new one".into())),
-            Err(Problem::Unread(why)) => (Layout::default(), Some(format!("The last layout can't be read: {why}"))),
+            Err(Problem::Damaged) => (Layout::default(), Some("It was damaged, so this is a new one.".into())),
+            Err(Problem::Unread(why)) => (Layout::default(), Some(why)),
         }
     }
 
     pub fn save(&self, folder: &Path) -> Result<(), String> {
-        kept::save(folder, FILE, self).map_err(|e| format!("The layout can't be saved: {e}"))
+        kept::save(folder, FILE, self).map_err(|e| e.to_string())
     }
 
     fn column(&self, side: Side) -> Column {

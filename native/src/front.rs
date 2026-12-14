@@ -1,5 +1,5 @@
-//! What stands in front of the window until it is answered: a menu, a question, or the command
-//! palette (`palette.rs`).
+//! What stands in front of the window until it is answered: a menu, a question, the command
+//! palette (`palette.rs`), or the list of notifications.
 
 use iced::widget::pane_grid::Direction;
 use iced::{Point, Size};
@@ -44,6 +44,7 @@ pub enum Action {
     /// A folder is read once more.
     ReadAgain(String),
     SaveAll,
+    ClearNotifications,
     /// Shows the files of a server.
     Machine(String),
     /// What a button does, and what keys do.
@@ -119,6 +120,8 @@ pub enum Front {
     Menu(Menu),
     Question(Question),
     Palette(Palette),
+    /// With the one that the keyboard is on.
+    Notifications(Option<u64>),
 }
 
 impl Question {
@@ -177,6 +180,8 @@ impl Front {
         match self {
             Front::Menu(menu) => menu.step(towards),
             Front::Palette(palette) => palette.step(towards),
+            // Only the window knows them.
+            Front::Notifications(_) => {}
             Front::Question(question) => {
                 let last = question.answers.len() - 1;
                 question.chosen = match towards {
@@ -195,6 +200,7 @@ impl Front {
             Front::Menu(menu) => menu.chosen.map(|at| menu.items[at].action.clone()),
             Front::Question(question) => Some(question.answers[question.chosen].2.clone()),
             Front::Palette(palette) => palette.action(),
+            Front::Notifications(_) => None,
         }
     }
 }
