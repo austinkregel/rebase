@@ -5,7 +5,8 @@ Rebase's own look. The app in the rest of this repository is not touched by it.
 
 So far: the window with its columns, the machines with how they are doing, their files as a
 tree where they are made, renamed and deleted, opening, editing and saving them in tabs and
-splits, terminals in the same tabs, and projects. Next: the state of git. What texts are edited with is in [docs/editor.md](docs/editor.md).
+splits, terminals in the same tabs, projects, and the state of git. Next: viewers, the
+command palette, notifications and settings. What texts are edited with is in [docs/editor.md](docs/editor.md).
 
 ## The window
 
@@ -16,7 +17,7 @@ splits, terminals in the same tabs, and projects. Next: the state of git. What t
 | Projects | In the same column, behind the second button over it: the projects of all servers, with their folders. The third is there while one is open |
 | The middle | The open files and terminals, in tabs. A tab can be dragged to another place among the tabs, or to a side of a part to split it. It stays when another server is chosen |
 | Tools | The terminals that are open, and a button for another one |
-| The line at the bottom | The project that is open, with the way out of it, the connection, the server, the path of the file or whose terminal it is, how many files have changes that aren't saved, and a button for a new terminal |
+| The line at the bottom | The project that is open, with the way out of it, the connection, the server, the branch and how many files are changed there, the path of the file or whose terminal it is, how many files have changes that aren't saved, and a button for a new terminal |
 | Home, at the end of it | Back to Sunday's Home. Rebase stays as it is |
 
 Every column can be folded, and the edges between columns and between parts of the middle
@@ -56,6 +57,18 @@ with the project that was open last.
 
 If a server comes back under another id, because it was set up again for example, its projects
 go along, as long as only one server can be meant. "Move to Another Server…" does that by hand.
+
+### Git
+
+The branch and the number of changed files are those of the first folder of the project that
+is open, or else of the folder at the top of the tree. Rebase asks the machine again when a
+file was saved, made, renamed or deleted, when a command has ended in a terminal there (in
+shells that tell), when the machine is back, and when it is pressed. A folder that isn't in a
+repository shows nothing. If git doesn't say, only its icon is there, with the reason in its
+hint and in the column of the project.
+
+Git runs there as the account of the agent, and doesn't read repositories of other accounts.
+The agent has to be allowed to run `git status`, as it is by default.
 
 ### Terminals
 
@@ -122,7 +135,7 @@ by name and this one brings along.
 
 | In `src/` | |
 |---|---|
-| `connection/requests.rs` | reading, saving, making, renaming and deleting files on machines |
+| `connection/requests.rs` | reading, saving, making, renaming and deleting files on machines, and asking git there |
 | `machines.rs` | the machines and their figures |
 | `app/projects.rs` | what is done with projects: the list, the forms, opening one and leaving it |
 | `projects.rs` | which projects there are |
@@ -133,6 +146,7 @@ by name and this one brings along.
 | `panes.rs` | how the middle is divided, and which tabs are in which part |
 | `tabs.rs` | one open file: reading and saving it, and what is special about it |
 | `terminals.rs` | one terminal: what it is doing, and when it can be told to go to a folder. The terminal itself is the kit's |
+| `git.rs` | what git says about a folder, and when to ask it |
 | `front.rs` | menus and questions, in front of the window |
 | `input.rs` | keys and clicks |
 | `around.rs` | a widget for what iced's own don't tell |

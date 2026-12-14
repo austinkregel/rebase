@@ -95,6 +95,8 @@ pub enum Out {
     Problem(String),
     /// What is remembered between starts is different.
     Changed,
+    /// Files of this machine can be different: one was saved, or a command has ended.
+    Touched(String),
 }
 
 /// What a tab is remembered by.
@@ -428,6 +430,7 @@ impl Middle {
                     for (_, tab) in self.tabs.iter_mut().filter(|(it, tab)| **it != id && (&tab.machine, &tab.path) == (&file.0, &file.1)) {
                         tab.is_old();
                     }
+                    self.out.push(Out::Touched(file.0));
                 }
                 if closes {
                     self.drop_tabs(&[id]);
@@ -436,7 +439,7 @@ impl Middle {
                     self.panes.show(id);
                 }
             }
-            Answer::Listed { .. } | Answer::Changed { .. } => unreachable!("the middle doesn't ask for that: {answer:?}"),
+            Answer::Listed { .. } | Answer::Changed { .. } | Answer::Git(..) => unreachable!("the middle doesn't ask for that: {answer:?}"),
         }
     }
 
@@ -533,6 +536,7 @@ impl Middle {
                     Wants::Copy(Clipboard::Standard, text) => return clipboard::write(text),
                     Wants::Copy(Clipboard::Primary, text) => return clipboard::write_primary(text),
                     Wants::Remember => self.out.push(Out::Changed),
+                    Wants::Ran => self.out.push(Out::Touched(it.machine.clone())),
                     Wants::Close => self.drop_tabs(&[id]),
                 }
             }

@@ -564,7 +564,7 @@ mod tests {
 
     use super::*;
     use crate::app::Message;
-    use crate::app::tests::{app, change, changed, choose, connected, hear, key, tree_menu, typed, with_files};
+    use crate::app::tests::{app, change, changed, choose, connected, hear, key, next, tree_menu, typed, with_files};
     use crate::connection::{Answer, Change, Command, Event};
     use crate::files::tests::entries;
     use crate::input::{Key, Reach, Shortcut};
@@ -580,7 +580,7 @@ mod tests {
         app.layout.chosen = None;
         listed(&mut app, "/srv/app", &["src/", "a.rs"]);
         listed(&mut app, "/opt/lib", &["b.rs"]);
-        while mailbox.take().is_some() {}
+        while next(&mailbox).is_some() {}
         (app, mailbox, [first, second])
     }
 
@@ -677,7 +677,7 @@ mod tests {
         send(&mut app, Message::ProjectName(" the app ".into()));
         send(&mut app, Message::ProjectTyped);
         assert_eq!((selected(&app).as_str(), app.focus), ("the app", Some(Control::Tree)));
-        assert!(matches!(mailbox.take(), Some(Command::List { path, .. }) if path == "/srv"));
+        assert!(matches!(next(&mailbox), Some(Command::List { path, .. }) if path == "/srv"));
         // A folder that it has can't be added.
         send(&mut app, Message::Press(Control::Part(Part::Files)));
         for (path, can) in [("/srv", false), ("/b.txt", false)] {
@@ -765,9 +765,9 @@ mod tests {
         app.focus = Some(Control::Tree);
         key(&mut app, Key::Towards(Towards::First));
         key(&mut app, Key::Towards(Towards::Last));
-        while mailbox.take().is_some() {}
+        while next(&mailbox).is_some() {}
         key(&mut app, Key::Enter);
-        assert!(matches!(mailbox.take(), Some(Command::Read { machine, path, .. }) if machine == "d" && path == "/opt/lib/b.rs"));
+        assert!(matches!(next(&mailbox), Some(Command::Read { machine, path, .. }) if machine == "d" && path == "/opt/lib/b.rs"));
         // Another server can still be looked at.
         send(&mut app, Message::Machine("s".into()));
         assert_eq!((app.layout.part, app.machine(), app.middle.project()), (Part::Files, Some("s"), Some(ids[0].as_str())));
@@ -804,7 +804,7 @@ mod tests {
         app.middle.open("d", "/srv/app/a.rs");
         send(&mut app, Message::Released);
         let id = loop {
-            match mailbox.take() {
+            match next(&mailbox) {
                 Some(Command::Read { id, .. }) => break id,
                 Some(_) => {}
                 None => panic!("it is read"),
@@ -870,7 +870,7 @@ mod tests {
         let (mut app, mailbox, ids) = with_projects("projects-machine");
         hear(&mut app, Event::Machines(vec![machine("D", "den", true), machine("s", "studio", true)]));
         assert_eq!(app.projects.all()[0].machine, "D");
-        let asked: Vec<String> = std::iter::from_fn(|| mailbox.take()).map(|it| if let Command::List { machine, path } = it { format!("{machine}:{path}") } else { panic!("{it:?}") }).collect();
+        let asked: Vec<String> = std::iter::from_fn(|| next(&mailbox)).map(|it| if let Command::List { machine, path } = it { format!("{machine}:{path}") } else { panic!("{it:?}") }).collect();
         assert_eq!(asked, ["D:/srv/app", "D:/opt/lib"]);
         send(&mut app, Message::ProjectMenu(ids[0].clone(), Point::new(5.0, 6.0)));
         choose(&mut app, "Move to Another Server…");

@@ -1,6 +1,6 @@
 //! The line at the bottom: the connection, the server, what is open, and the way Home.
 
-use iced::widget::{button, container, row, text::Wrapping};
+use iced::widget::{button, container, row, text::{IntoFragment, Wrapping}};
 use iced::{Alignment, Border, Element, Length};
 use sunday_kit::widgets::ring;
 
@@ -8,9 +8,12 @@ use super::terminal;
 use crate::app::{App, Control, Message};
 use crate::connection::State;
 use crate::files::Tree;
+use crate::git::Status;
 use crate::look::{self, ACCENT, BODY, GREEN, HOVER, RED, ROUND, SUBTLE, SURFACE, Tool, YELLOW, dot, filled, icon};
 
 const HEIGHT: f32 = 29.0;
+/// The longest name of a project or a branch.
+const WIDEST: f32 = 180.0;
 
 pub fn view(app: &App) -> Element<'_, Message> {
     let (color, says) = match &app.state {
@@ -28,6 +31,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
             line = line.push(look::short(format!("ping {milliseconds}ms"), BODY, SUBTLE));
         }
     }
+    line = line.push(git(app));
     let shown = match (app.middle.shown(), app.middle.shown_terminal()) {
         (Some((_, tab)), _) => Some(tab.path.clone()),
         (_, Some((_, it))) => Some(terminal::place(app, it)),
@@ -51,12 +55,37 @@ pub fn view(app: &App) -> Element<'_, Message> {
 
 /// Says that the window is for one project, and is the way out.
 fn project_button<'a>(app: &App, name: &str) -> Element<'a, Message> {
-    const WIDEST: f32 = 180.0;
     let name = look::fitted(&format!("◆ {name}"), BODY, WIDEST);
-    let control = button(look::words(name, BODY, ACCENT).wrapping(Wrapping::None)).padding([2, 4]).on_press(Message::Press(Control::Project)).style(|_, status| button::Style {
+    press(app, look::words(name, BODY, ACCENT).wrapping(Wrapping::None), "Leave the project", Control::Project)
+}
+
+/// The branch of the folder that the window is about, and how many files are changed there. If
+/// git doesn't say, the hint says why. Nothing if it isn't a repository.
+fn git(app: &App) -> Option<Element<'_, Message>> {
+    let drawing = look::icon(icon::BRANCH, 14.0, SUBTLE);
+    Some(match app.git.said()? {
+        Ok(None) => return None,
+        Ok(Some(status)) => {
+            let name = look::words(look::fitted(status.name(), BODY, WIDEST), BODY, SUBTLE).wrapping(Wrapping::None);
+            let content = row![drawing, name].push(changed(status, BODY)).spacing(5).align_y(Alignment::Center);
+            let says = status.branch.as_ref().map_or_else(|| "A commit is checked out, and not a branch".into(), |branch| format!("On the branch {branch}"));
+            press(app, content, format!("{says}. Press to ask git again"), Control::Git)
+        }
+        Err(why) => press(app, drawing, format!("No state from git: {why}. Press to ask again"), Control::Git),
+    })
+}
+
+/// How many files git has something to say about, if there are any.
+pub fn changed<'a>(status: &Status, style: look::Type) -> Option<Element<'a, Message>> {
+    (status.changed > 0).then(|| look::words(format!("{} changed", status.changed), style, YELLOW).wrapping(Wrapping::None).into())
+}
+
+/// Something in the line that can be pressed.
+fn press<'a>(app: &App, content: impl Into<Element<'a, Message>>, says: impl IntoFragment<'a>, control: Control) -> Element<'a, Message> {
+    let pressed = button(content).padding([2, 4]).on_press(Message::Press(control)).style(|_, status| button::Style {
         background: (status == button::Status::Hovered).then_some(HOVER.into()),
         border: Border { radius: ROUND.into(), ..Border::default() },
         ..button::Style::default()
     });
-    look::hint(ring(control, ROUND.into(), false, app.is_focused(Control::Project).then_some(ACCENT)), "Leave the project")
+    look::hint(ring(pressed, ROUND.into(), false, app.is_focused(control).then_some(ACCENT)), says)
 }

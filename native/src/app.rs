@@ -19,6 +19,7 @@ use crate::around::place_of;
 use crate::connection::{self, Answer, Change, Command, Event, Handle, NotChanged, State};
 use crate::files::{Kind, Named, Of, Place, Towards, Tree};
 use crate::front::{self, Action, Front, Item, Menu, Question};
+use crate::git::{self, Git};
 use crate::input::{self, Key, Reach, Shortcut};
 use crate::layout::{Layout, Part, Side};
 use crate::look;
@@ -71,6 +72,8 @@ pub enum Control {
     /// Out of the project that is open: beside its name, and in the line at the bottom.
     LeaveProject,
     Project,
+    /// Asks git again.
+    Git,
     Up,
     NewFile,
     NewFolder,
@@ -194,6 +197,7 @@ pub struct App {
     pressed: Option<(String, Instant)>,
     pub layout: Layout,
     pub middle: Middle,
+    pub git: Git,
     /// What machines were asked to change and haven't answered, and how many there have been.
     changes: BTreeMap<u64, Asked>,
     asked: u64,
@@ -256,6 +260,7 @@ impl App {
             pressed: None,
             layout,
             middle,
+            git: Git::default(),
             changes: BTreeMap::new(),
             asked: 0,
             kept: None,
@@ -440,6 +445,7 @@ impl App {
             Message::HomeShown(result) => self.problem = result.err().map(|why| format!("Sunday can't show Home: {why}")),
         }
         let settled = self.settle();
+        self.ask_git();
         self.leave();
         if let Some(teller) = &mut self.teller {
             teller.tell(self.middle.unsaved().map(|tab| tab.name().to_owned()).collect());
@@ -507,6 +513,7 @@ impl App {
                 Out::Find => self.focus = Some(Control::Find),
                 Out::Problem(problem) => self.problem = Some(problem),
                 Out::Changed => is_changed = true,
+                Out::Touched(machine) => self.git.is_old(&machine),
             }
         }
         if is_changed {
@@ -518,6 +525,9 @@ impl App {
         self.settle_edit();
         if self.focus == Some(Control::Act) && self.offer().is_none() {
             self.focus = Some(Control::Text);
+        }
+        if self.focus == Some(Control::Git) && !self.has_git() {
+            self.focus = Some(Control::Home);
         }
         if self.focus == Some(Control::Find) && self.middle.finding.is_none() {
             self.focus = Some(Control::Text);
@@ -659,6 +669,7 @@ impl App {
                 // Whatever happened to the files while it was away isn't known.
                 back.iter().for_each(|machine| self.trees_on(machine).for_each(Tree::read_again));
                 self.middle.are_back(&back);
+                back.iter().for_each(|machine| self.git.is_old(machine));
                 self.there = there;
             }
             Event::Report(machine, report) => self.machines.report(machine, report),
@@ -673,6 +684,7 @@ impl App {
                 let asked = self.changes.remove(&id).expect("a change is answered once");
                 self.changed(asked, answer);
             }
+            Event::Answer(Answer::Git(place, said)) => self.git.hear(&place, said, self.there.contains(&place.machine)),
             Event::Answer(answer) => self.middle.hear(answer),
         }
         self.ask();
@@ -687,6 +699,30 @@ impl App {
                 handle.send(Command::List { machine: machine.clone(), path });
             }
         }
+    }
+
+    /// The folder that git is asked about: the first one of the project that is open, or else of
+    /// what the column shows.
+    fn git_place(&self) -> Option<git::Place> {
+        let of = self.layout.project.clone().map(Of::Project).or_else(|| self.of()).or_else(|| self.layout.machine.clone().map(Of::Machine))?;
+        let folder = match &of {
+            Of::Machine(_) => self.trees.get(&of)?.root()?,
+            Of::Project(id) => self.projects.get(id)?.folders.first()?,
+        };
+        Some(git::Place { machine: self.machine_of(&of)?.to_owned(), folder: folder.to_owned() })
+    }
+
+    fn ask_git(&mut self) {
+        let place = self.git_place();
+        let is_there = place.as_ref().is_some_and(|place| self.answers(&place.machine));
+        if let (Some(handle), Some(place)) = (&self.handle, self.git.look(place, is_there)) {
+            handle.send(Command::Git(place));
+        }
+    }
+
+    /// Whether the line at the bottom has something about git.
+    pub fn has_git(&self) -> bool {
+        !matches!(self.git.said(), None | Some(Ok(None)))
     }
 
     /// The tree that the keyboard and the menus are about.
@@ -904,6 +940,7 @@ impl App {
         };
         match answer {
             Ok(()) => {
+                self.git.is_old(&machine);
                 self.trees_on(&machine).for_each(|tree| tree.changed(&change));
                 stop_naming(self);
                 match &change {
@@ -1069,6 +1106,9 @@ impl App {
         if self.layout.project.is_some() {
             controls.push(Control::Project);
         }
+        if self.has_git() {
+            controls.push(Control::Git);
+        }
         controls.push(Control::Home);
         controls
     }
@@ -1210,7 +1250,7 @@ impl App {
             Control::Part(_) | Control::ProjectName | Control::ProjectFolder | Control::SaveProject | Control::CancelProject => Some(Side::Files),
             Control::NewProject | Control::RenameProject | Control::LeaveProject => Some(Side::Files),
             Control::Fold(side) => Some(side),
-            Control::Project | Control::Home | Control::SignIn | Control::Text | Control::Act | Control::NewTerminal | Control::Find | Control::Answer => None,
+            Control::Project | Control::Git | Control::Home | Control::SignIn | Control::Text | Control::Act | Control::NewTerminal | Control::Find | Control::Answer => None,
         }
     }
 
@@ -1331,7 +1371,12 @@ impl App {
                     self.name(if control == Control::NewFile { Named::NewFile { folder } } else { Named::NewFolder { folder } });
                 }
             }
-            Control::Refresh => self.change_tree(Tree::read_again),
+            Control::Refresh => {
+                self.change_tree(Tree::read_again);
+                if let Some(machine) = self.machine().map(str::to_owned) {
+                    self.git.is_old(&machine);
+                }
+            }
             Control::NewTerminal => self.new_terminal(),
             Control::Part(part) => self.show_part(part),
             Control::NewProject => self.begin_project(),
@@ -1341,6 +1386,11 @@ impl App {
                 }
             }
             Control::LeaveProject | Control::Project => self.leave_project(),
+            Control::Git => {
+                if let Some(place) = self.git_place() {
+                    self.git.is_old(&place.machine);
+                }
+            }
             Control::SaveProject => self.take_edit(),
             Control::CancelProject => self.drop_edit(),
             Control::Search | Control::Machines | Control::Path | Control::Tree | Control::Name | Control::Text | Control::Find | Control::Answer => {}
@@ -1421,12 +1471,17 @@ pub mod tests {
         hear(app, Event::Machines(vec![machine("d", "den", true), machine("s", "studio", true), machine("a", "attic", false)]));
     }
 
+    /// What is asked next, besides of git: every place has that asked about it.
+    pub fn next(mailbox: &Mailbox<Command>) -> Option<Command> {
+        std::iter::from_fn(|| mailbox.take()).find(|command| !matches!(command, Command::Git(_)))
+    }
+
     pub fn asked(mailbox: &Mailbox<Command>) -> Vec<String> {
         let path = |command| match command {
             Command::List { machine, path } => format!("{machine}:{path}"),
             other => panic!("{other:?}"),
         };
-        std::iter::from_fn(|| mailbox.take()).map(path).collect()
+        std::iter::from_fn(|| next(mailbox)).map(path).collect()
     }
 
     /// A line of the files of that machine is pressed, or has its menu opened.
@@ -1619,7 +1674,7 @@ pub mod tests {
     /// Opens a file, and answers with its text.
     pub fn opened(app: &mut App, mailbox: &Mailbox<Command>, path: &str) {
         let _ = app.update(entry(path));
-        let Some(Command::Read { id, machine, path: asked, .. }) = mailbox.take() else { panic!("it is read") };
+        let Some(Command::Read { id, machine, path: asked, .. }) = next(mailbox) else { panic!("it is read") };
         assert_eq!((machine.as_str(), asked.as_str()), ("d", path));
         hear(app, Event::Answer(Answer::Read { id, answer: Ok(read("text", "v0")) }));
     }
@@ -1689,7 +1744,7 @@ pub mod tests {
         assert!(app.front.is_none() && app.middle.is_typing() && app.middle.unsaved().count() == 1);
         let _ = app.update(Message::Shortcut(Shortcut::Close, Reach::NotInTerminals));
         key(&mut app, Key::Enter);
-        let Some(Command::Patch { id, path, .. }) = mailbox.take() else { panic!("it is saved") };
+        let Some(Command::Patch { id, path, .. }) = next(&mailbox) else { panic!("it is saved") };
         assert_eq!(path, "/b.txt");
         hear(&mut app, Event::Answer(Answer::Patched { id, answer: Ok(Saved { size: 9, version: "v1".into() }) }));
         assert_eq!(app.middle.shown().map(|(_, tab)| tab.name()), Some("a.txt"));
@@ -1704,7 +1759,7 @@ pub mod tests {
         let (mut app, mailbox) = with_files("app-offer");
         typed(&mut app, "more ");
         let _ = app.update(Message::Shortcut(Shortcut::Save, Reach::NotInTerminals));
-        let Some(Command::Patch { id, .. }) = mailbox.take() else { panic!("it is saved") };
+        let Some(Command::Patch { id, .. }) = next(&mailbox) else { panic!("it is saved") };
         hear(&mut app, Event::Answer(Answer::Patched { id, answer: Err(NotSaved::Protected) }));
         app.focus = Some(Control::Home);
         key(&mut app, Key::Tab { back: true });
@@ -1714,14 +1769,14 @@ pub mod tests {
             assert_ne!(app.focus, Some(Control::Home), "it was passed by");
         }
         key(&mut app, Key::Enter);
-        let Some(Command::Patch { patch, .. }) = mailbox.take() else { panic!("it is saved") };
+        let Some(Command::Patch { patch, .. }) = next(&mailbox) else { panic!("it is saved") };
         assert!(patch.force && app.focus == Some(Control::Text));
     }
 
     /// What the machine is asked to change, with its number.
     pub fn change(mailbox: &Mailbox<Command>) -> (u64, Change, bool) {
         loop {
-            match mailbox.take() {
+            match next(mailbox) {
                 Some(Command::Change { id, machine, change, force }) => {
                     assert_eq!(machine, "d");
                     return (id, change, force);
@@ -1933,5 +1988,59 @@ pub mod tests {
         key(&mut app, Key::Towards(Towards::Last));
         key(&mut app, Key::Rename);
         assert_eq!((app.top, app.drawn(&app.lines(), 10.0 * ROW).end), (490.0 * ROW, 500));
+    }
+
+    /// The folders that git was asked about.
+    fn git_asked(mailbox: &Mailbox<Command>) -> Vec<String> {
+        let folder = |command| if let Command::Git(place) = command { Some(format!("{}:{}", place.machine, place.folder)) } else { None };
+        std::iter::from_fn(|| mailbox.take()).filter_map(folder).collect()
+    }
+
+    fn git_says(app: &mut App, folder: &str, said: git::Said) {
+        hear(app, Event::Answer(Answer::Git(git::Place { machine: "d".into(), folder: folder.into() }, said)));
+    }
+
+    #[test]
+    fn git_is_asked_again_when_files_can_be_different() {
+        let (mut app, mailbox) = app("app-git");
+        let status = || Ok(Some(git::Status { branch: Some("main".into()), changed: 1 }));
+        connected(&mut app);
+        assert!(git_asked(&mailbox).is_empty(), "about what?");
+        let _ = app.update(Message::Machine("d".into()));
+        assert_eq!(git_asked(&mailbox), ["d:/"]);
+        git_says(&mut app, "/", Ok(None));
+        assert!(!app.has_git() && !app.controls().contains(&Control::Git));
+        listed(&mut app, "/", &["srv/", "a.txt"]);
+        let _ = app.update(Message::Typed("/srv".into()));
+        let _ = app.update(Message::Go);
+        assert_eq!(git_asked(&mailbox), ["d:/srv"]);
+        git_says(&mut app, "/srv", status());
+        assert!(app.controls().contains(&Control::Git));
+        // Nothing has happened since.
+        connected(&mut app);
+        assert!(git_asked(&mailbox).is_empty());
+
+        listed(&mut app, "/srv", &["a.txt"]);
+        let _ = app.update(entry("/srv/a.txt"));
+        let Some(Command::Read { id, .. }) = next(&mailbox) else { panic!("it is read") };
+        hear(&mut app, Event::Answer(Answer::Read { id, answer: Ok(read("/srv/a.txt", "v0")) }));
+        typed(&mut app, "more");
+        let _ = app.update(Message::Shortcut(Shortcut::Save, Reach::NotInTerminals));
+        let Some(Command::Patch { id, .. }) = next(&mailbox) else { panic!("it is saved") };
+        assert!(git_asked(&mailbox).is_empty(), "not before it is");
+        hear(&mut app, Event::Answer(Answer::Patched { id, answer: Ok(Saved { size: 5, version: "v1".into() }) }));
+        assert_eq!(git_asked(&mailbox), ["d:/srv"]);
+        git_says(&mut app, "/srv", status());
+
+        let _ = app.update(Message::Press(Control::Git));
+        assert_eq!(git_asked(&mailbox), ["d:/srv"]);
+        // While the machine is away, the last that it said stays.
+        hear(&mut app, Event::State(State::Lost("gone".into())));
+        git_says(&mut app, "/srv", Err("The connection was lost".into()));
+        assert_eq!(app.git.said(), Some(&status()));
+        connected(&mut app);
+        assert_eq!(git_asked(&mailbox), ["d:/srv"]);
+        git_says(&mut app, "/srv", Err("git took too long".into()));
+        assert!(app.has_git(), "there is a reason to see");
     }
 }

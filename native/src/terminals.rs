@@ -24,6 +24,9 @@ pub struct Terminal {
     pub state: State,
     /// The bell has just rung.
     pub flash: bool,
+    /// Whether its shell waited for a command when it was looked at last, and nothing was
+    /// entered since.
+    waits: bool,
 }
 
 /// What the rest of the window has to do about something that happened.
@@ -35,6 +38,8 @@ pub enum Wants {
     Copy(iced::advanced::clipboard::Kind, String),
     /// It can be gone back to from now on, or no longer.
     Remember,
+    /// A command has ended, so files can be different.
+    Ran,
     /// The person has ended it.
     Close,
 }
@@ -53,7 +58,7 @@ pub struct Start {
 impl Terminal {
     pub fn new(machine: String, user: String, folder: Option<String>, number: usize) -> Terminal {
         let goes_to = folder.clone();
-        Terminal { machine, user, folder, number, session: None, goes_to, start: 0, following: None, state: State::Connecting, flash: false }
+        Terminal { machine, user, folder, number, session: None, goes_to, start: 0, following: None, state: State::Connecting, flash: false, waits: false }
     }
 
     /// One that was open when Rebase ended.
@@ -112,8 +117,11 @@ impl Terminal {
             Happening::Changed => {
                 let screen = self.screen().expect("it was started");
                 screen.noticed();
-                if self.goes_to.is_some() && screen.is_at_prompt() {
+                let waits = screen.is_at_prompt();
+                let waited = std::mem::replace(&mut self.waits, waits);
+                if self.waits && !waited {
                     self.go();
+                    return Wants::Ran;
                 }
             }
             Happening::Bell if !self.flash => {
@@ -157,7 +165,11 @@ impl Terminal {
                     self.start_again();
                 }
             }
-            _ => self.wish(Wish::Type(text)),
+            _ => {
+                // A quick command is over before the screen is looked at again.
+                self.waits &= !text.contains('\r');
+                self.wish(Wish::Type(text));
+            }
         }
     }
 
@@ -229,9 +241,25 @@ pub mod tests {
         (terminal, wished)
     }
 
-    fn says(terminal: &mut Terminal, text: &str) {
+    fn says(terminal: &mut Terminal, text: &str) -> Wants {
         terminal.screen().expect("it was started").show(text, false);
-        assert_eq!(terminal.happened(Happening::Changed), Wants::Nothing);
+        terminal.happened(Happening::Changed)
+    }
+
+    #[test]
+    fn a_command_has_ended_when_the_shell_waits_again() {
+        let (mut terminal, _wished) = started(None);
+        assert_eq!(says(&mut terminal, "Password: "), Wants::Nothing);
+        assert_eq!(says(&mut terminal, "\x1b[?2004h$ "), Wants::Ran, "a login can change files, too");
+        terminal.typed("make".into());
+        assert_eq!(says(&mut terminal, "make"), Wants::Nothing);
+        terminal.typed("\r".into());
+        assert_eq!(says(&mut terminal, "\x1b[?2004l\r\nbuilding"), Wants::Nothing);
+        assert_eq!(says(&mut terminal, "\r\n\x1b[?2004h$ "), Wants::Ran);
+        assert_eq!(says(&mut terminal, "l"), Wants::Nothing);
+        // So quick that nobody saw it run.
+        terminal.typed("ls\r".into());
+        assert_eq!(says(&mut terminal, "\x1b[?2004l\r\na\r\n\x1b[?2004h$ "), Wants::Ran);
     }
 
     #[test]

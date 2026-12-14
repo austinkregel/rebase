@@ -1,4 +1,4 @@
-//! What the window asks of machines about their files, and what came of it. This knows the
+//! What the window asks of machines about their files, and of git there, and what came of it. This knows the
 //! messages (docs/PROTOCOL-RANGED-IO.md in this repository, docs/PROTOCOL.md in compute-agent),
 //! and `connection` carries them.
 //!
@@ -16,6 +16,7 @@ use sunday_kit::link::Said;
 
 use crate::document::{NotSaved, Patch, Piece, Read, Saved};
 use crate::files::{Entry, Listing};
+use crate::git::{self, Place, Ran};
 use crate::paths;
 
 /// The server says at once that it passes a request on.
@@ -23,6 +24,8 @@ const PASSED_ON_WITHIN: Duration = Duration::from_secs(5);
 /// An agent gives up on a folder after 15 seconds. Everything else is quicker, or says
 /// something in between.
 const ANSWERED_WITHIN: Duration = Duration::from_secs(20);
+/// After so many seconds an agent ends git, and can still say so.
+const GIT_WITHIN: u64 = 15;
 /// Changing a file means writing all of it, and a machine can have slow disks.
 const WRITTEN_WITHIN: Duration = Duration::from_secs(300);
 /// How long a connection may take over one piece of the text.
@@ -36,6 +39,8 @@ const GAP: u64 = 64 << 10;
 /// How often to read a file that changes while it is read.
 const TRIES: usize = 3;
 
+/// What the server answers by itself.
+const IS_OFFLINE: &str = "client offline";
 /// The answers of agents that have no code of their own (compute-agent, pkg/fileops).
 const IS_PROTECTED: &str = "operation requires force=true for this path";
 const IS_NOT_EMPTY: &str = "cannot delete non-empty directory without recursive=true";
@@ -49,6 +54,8 @@ pub enum Command {
     Patch { id: u64, machine: String, path: String, patch: Patch },
     /// `force` is for someone who was told that the place is protected, and wants it anyway.
     Change { id: u64, machine: String, change: Change, force: bool },
+    /// Ask what git says about a folder.
+    Git(Place),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -77,6 +84,7 @@ pub enum Answer {
     Read { id: u64, answer: Result<Read, String> },
     Patched { id: u64, answer: Result<Saved, NotSaved> },
     Changed { id: u64, answer: Result<(), NotChanged> },
+    Git(Place, git::Said),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -122,6 +130,7 @@ enum What {
     /// A folder is deleted with what is in it only once it has turned out that there is something.
     Delete { id: u64, path: String },
     Other { id: u64 },
+    Git(Place),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -163,13 +172,21 @@ struct Says {
     data: String,
     /// What was refused.
     event: String,
+    /// What a program printed, and how it ended.
+    stdout: String,
+    stderr: String,
+    code: i64,
 }
 
 impl Says {
+    fn is_offline(&self) -> bool {
+        self.error == IS_OFFLINE
+    }
+
     fn why(&self) -> String {
         match self.error.as_str() {
             "" => "The machine gave no reason".into(),
-            "client offline" => "The machine isn't connected".into(),
+            IS_OFFLINE => "The machine isn't connected".into(),
             why => why.into(),
         }
     }
@@ -195,6 +212,7 @@ fn question(answer: &str) -> Option<&'static str> {
         "file_mkdir_dispatched" | "file_mkdir_result" => "file_mkdir_request",
         "file_rename_dispatched" | "file_rename_result" => "file_rename_request",
         "file_delete_dispatched" | "file_delete_result" => "file_delete_request",
+        "exec_dispatched" | "exec_result" => "exec_request",
         _ => return None,
     })
 }
@@ -237,6 +255,10 @@ impl Requests {
                 };
                 (machine, what, event, data)
             }
+            Command::Git(place) => {
+                let data = json!({ "command": git::COMMAND, "cwd": place.folder, "timeoutSec": GIT_WITHIN });
+                (place.machine.clone(), What::Git(place), "exec_request", data)
+            }
         };
         self.send(machine, what, event, data, now)
     }
@@ -278,6 +300,7 @@ impl Requests {
                 let what = match asked.what {
                     What::List { .. } | What::LookFor { .. } => "list folders",
                     What::Read(_) => "read files",
+                    What::Git(_) => "run git",
                     _ => "change files",
                 };
                 format!("{host} can't {what}. It needs a newer compute-agent-server.")
@@ -423,6 +446,12 @@ impl Requests {
                 let data = json!({ "path": path, "recursive": true, "force": true });
                 self.send(machine, What::Other { id }, "file_delete_request", data, now)
             }
+            (What::Git(place), _) => {
+                let ran = Ran { code: says.code, out: &says.stdout, complaint: &says.stderr, error: &says.error };
+                // The server answers for a machine that is away, and nothing ran.
+                let said = if says.is_offline() { Err(says.why()) } else { ran.read() };
+                vec![Out::Tell(Answer::Git(place, said))]
+            }
             (What::NewFile { id, .. } | What::Delete { id, .. } | What::Other { id }, _) => vec![changed(id, says.change())],
         }
     }
@@ -472,6 +501,7 @@ impl What {
             What::NewFile { id, .. } | What::LookFor { id, .. } | What::Delete { id, .. } | What::Other { id } => {
                 Answer::Changed { id, answer: Err(NotChanged::Failed(why)) }
             }
+            What::Git(place) => Answer::Git(place, Err(why)),
         }
     }
 }

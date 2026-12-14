@@ -5,7 +5,7 @@ use iced::{Alignment, Element, Length, Padding, Point, mouse};
 
 use super::files::{CHEVRON, GAP, ICON, INDENT, START, chevron, lines};
 use super::machines;
-use super::{note, tool};
+use super::{note, status, tool};
 use crate::app::{App, Control, Edit, FOLDER, Line, Message, PROJECT, ROW};
 use crate::around::Around;
 use crate::front::Action;
@@ -122,7 +122,17 @@ pub fn one(app: &App) -> Element<'_, Message> {
     };
     const NAME_HEIGHT: f32 = 22.0;
     let name = row![look::words("◆", BODY, ACCENT), name].spacing(6).align_y(Alignment::Center);
-    let about = column![container(name).center_y(NAME_HEIGHT), machines::in_short(app, &project.machine)].spacing(4);
+    let about = column![container(name).center_y(NAME_HEIGHT), machines::in_short(app, &project.machine)].push(git(app)).spacing(4);
     let about = container(about).padding([8, 12]).width(Length::Fill);
     column![section, look::line_across(), about, look::line_across(), lines(app)].into()
+}
+
+/// What git says about its first folder. If it doesn't say, the reason.
+fn git(app: &App) -> Option<Element<'_, Message>> {
+    let says: Element<'_, Message> = match app.git.said()? {
+        Ok(None) => return None,
+        Ok(Some(it)) => row![look::short(it.name(), SMALL, SUBTLE)].push(status::changed(it, SMALL)).spacing(6).into(),
+        Err(why) => look::words(format!("No state from git: {why}"), SMALL, SUBTLE).wrapping(Wrapping::WordOrGlyph).into(),
+    };
+    Some(row![look::icon(icon::BRANCH, 12.0, SUBTLE), says].spacing(4).into())
 }

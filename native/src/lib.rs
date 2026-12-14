@@ -16,6 +16,7 @@ pub mod connection;
 pub mod document;
 pub mod files;
 pub mod front;
+pub mod git;
 pub mod input;
 pub mod kept;
 pub mod layout;

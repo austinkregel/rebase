@@ -467,3 +467,27 @@ fn only_what_was_refused_is_over() {
     // What has nothing to do with files is somebody else's.
     assert!(requests.hear(&said("stats", &json!({})), now).expect("it makes sense").is_none());
 }
+
+#[test]
+fn git_is_asked_about_a_folder() {
+    let mut requests = Requests::default();
+    let place = || Place { machine: "m".into(), folder: "/srv/app".into() };
+    let mut answer = |mut says: Value| {
+        let mut out = requests.ask(Command::Git(place()), Instant::now());
+        let Some(Out::Send("exec_request", data)) = out.pop() else { panic!("{out:?}") };
+        assert_eq!((&data["clientId"], &data["command"], &data["cwd"]), (&json!("m"), &json!(git::COMMAND), &json!("/srv/app")));
+        says["requestId"] = data["requestId"].clone();
+        assert_eq!(hear(&mut requests, "exec_dispatched", &json!({ "requestId": data["requestId"] })), []);
+        let left = requests.until().expect("it waits") - Instant::now();
+        assert!(left > Duration::from_secs(GIT_WITHIN), "the agent gives up first: {left:?}");
+        let mut out = hear(&mut requests, "exec_result", &says);
+        let Some(Out::Tell(Answer::Git(it, said))) = out.pop() else { panic!("{out:?}") };
+        assert_eq!((it, requests.until()), (place(), None));
+        said
+    };
+    let said = answer(json!({ "ok": true, "code": 0, "stdout": "## main\n M a.rs\n", "stderr": "" }));
+    assert_eq!(said, Ok(Some(git::Status { branch: Some("main".into()), changed: 1 })));
+    let none = json!({ "ok": false, "code": 128, "stdout": "", "stderr": "fatal: not a git repository: .git", "error": "exit status 128" });
+    assert_eq!(answer(none), Ok(None));
+    assert_eq!(answer(json!({ "ok": false, "error": "client offline" })), Err("The machine isn't connected".into()));
+}
