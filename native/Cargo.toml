@@ -1,0 +1,62 @@
+[package]
+name = "rebase"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+publish = false
+license = "MIT"
+description = "Rebase for Sunday: files, terminals and code on your own machines"
+
+# Its own workspace: it needs a newer Rust than the rest of this repository.
+[workspace]
+
+# Exactly one renderer, as in Sunday (src/main.rs refuses to build otherwise):
+#   gpu       wgpu, for the device
+#   software  tiny-skia, for a development display without a GPU
+[features]
+gpu = ["iced/wgpu"]
+software = ["iced/tiny-skia"]
+
+[dependencies]
+# Sunday's look, its connection to the server and its sign-in. Not published: see README.md.
+sunday-kit = { path = "../../buildroot/sunday/ui/kit" }
+iced = { version = "0.14", default-features = false, features = ["wayland", "crisp", "svg", "image-without-codecs", "markdown", "smol", "advanced", "canvas"] }
+iced-code-editor = { version = "=0.7.1", default-features = false, features = ["two-face"] }
+base64 = "0.23"
+env_logger = "0.11"
+# zip archives, with rawzip
+flate2 = "1.1"
+# PDFs
+hayro = "0.10"
+# Only what is written in Rust: AVIF would need a library in C
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico"] }
+log = "0.4"
+# The same as iced has for Markdown, and as it has for SVG
+pulldown-cmark = { version = "0.12", default-features = false }
+rawzip = "0.5"
+resvg = "0.45"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = { version = "1.0", features = ["raw_value"] }
+# The same as sunday-kit's, for the font of terminals
+ttf-parser = "0.25"
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+sunday-kit = { path = "../../buildroot/sunday/ui/kit", features = ["testing"] }
+# Runs iced without a window, for examples/measure
+iced_runtime = "0.14"
+# Waits for events in the tests
+futures = { version = "0.3", default-features = false, features = ["executor"] }
+# The stand-in server of the tests
+tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+
+# Our copy of the editor, with our changes on its branch `trial`. See docs/editor.md.
+[patch.crates-io]
+iced-code-editor = { path = "../../iced-code-editor/iced-code-editor" }
+
+# The tests of documents work through files of many megabytes: minutes without this.
+[profile.dev]
+opt-level = 1
+
+[profile.release]
+lto = "thin"
