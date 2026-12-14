@@ -18,6 +18,7 @@ mod connection;
 mod files;
 mod input;
 mod layout;
+mod look;
 mod machines;
 mod paths;
 mod view;
@@ -33,9 +34,9 @@ fn main() -> iced::Result {
     iced::application(move || App::new(access.clone()), App::update, view::view)
         .title(|_: &App| String::from("Rebase"))
         .subscription(App::subscription)
-        .theme(|_: &App| style::theme())
+        .theme(|_: &App| look::theme())
         .scale_factor(move |_| scale)
-        .settings(style::settings())
+        .settings(look::settings())
         .window(style::window("rebase"))
         .run()
 }

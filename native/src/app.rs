@@ -20,7 +20,7 @@ pub const PATH: &str = "path";
 pub const TREE: &str = "tree";
 pub const MACHINES: &str = "machines";
 /// The height of a line in the tree.
-pub const ROW: f32 = 26.0;
+pub const ROW: f32 = 22.0;
 /// Home's console (Sunday's docs/decisions.md, D8).
 const HOME: u8 = 1;
 
@@ -35,6 +35,8 @@ pub enum Control {
     Refresh,
     Path,
     Tree,
+    /// The button beside the words that nobody is signed in. It leads Home, too.
+    SignIn,
 }
 
 #[derive(Debug, Clone)]
@@ -54,6 +56,8 @@ pub enum Message {
     Go,
     /// The edge of a column was taken hold of, moved, and let go.
     Grab(Side),
+    /// The pointer is over one, or no longer.
+    Over(Side, bool),
     Drag { pointer: f32, window: f32 },
     LetGo,
     Scrolled(f32),
@@ -74,6 +78,7 @@ pub struct App {
     trees: BTreeMap<String, Tree>,
     pub layout: Layout,
     pub dragging: Option<Side>,
+    pub over: Option<Side>,
     pub search: String,
     /// The path in its field, while it is being changed.
     pub typed: Option<String>,
@@ -101,6 +106,7 @@ impl App {
             trees: BTreeMap::new(),
             layout,
             dragging: None,
+            over: None,
             search: String::new(),
             typed: None,
             focus: None,
@@ -163,6 +169,9 @@ impl App {
             }
             Message::Go => self.go(),
             Message::Grab(side) => self.dragging = Some(side),
+            Message::Over(side, true) => self.over = Some(side),
+            // It can be over the next one already.
+            Message::Over(side, false) => self.over = self.over.filter(|it| *it != side),
             Message::Drag { pointer, window } => {
                 if let Some(side) = self.dragging {
                     self.layout.drag(side, pointer, window);
@@ -338,25 +347,24 @@ impl App {
 
     /// What can be reached with Tab, in that order.
     fn controls(&self) -> Vec<Control> {
-        let mut controls = vec![Control::Home, Control::Fold(Side::Machines)];
+        let mut controls = vec![Control::Fold(Side::Machines)];
         if self.layout.is_open(Side::Machines) {
             controls.push(Control::Search);
         }
         if self.machine_at().is_some() {
             controls.push(Control::Machines);
         }
-        let tree = self.tree().filter(|_| self.layout.is_open(Side::Files));
-        if let Some(tree) = tree {
+        controls.push(Control::Fold(Side::Files));
+        if let Some(tree) = self.tree().filter(|_| self.layout.is_open(Side::Files)) {
             if paths::parent(&tree.place.root).is_some() {
                 controls.push(Control::Up);
             }
-            controls.push(Control::Refresh);
+            controls.extend([Control::Refresh, Control::Path, Control::Tree]);
         }
-        controls.push(Control::Fold(Side::Files));
-        if tree.is_some() {
-            controls.extend([Control::Path, Control::Tree]);
+        if self.state == State::SignedOut {
+            controls.push(Control::SignIn);
         }
-        controls.push(Control::Fold(Side::Tools));
+        controls.extend([Control::Fold(Side::Tools), Control::Home]);
         controls
     }
 
@@ -420,7 +428,7 @@ impl App {
 
     fn press(&mut self, control: Control) -> Task<Message> {
         match control {
-            Control::Home => {
+            Control::Home | Control::SignIn => {
                 // logind takes a moment, so not on the thread that draws.
                 let show = async { console::show(HOME).map_err(|e| e.to_string()) };
                 return Task::perform(show, Message::HomeShown);
@@ -598,12 +606,12 @@ pub mod tests {
         };
         // Before there is anything, and round.
         let order = [
-            Control::Home,
             Control::Fold(Side::Machines),
             Control::Search,
             Control::Fold(Side::Files),
             Control::Fold(Side::Tools),
             Control::Home,
+            Control::Fold(Side::Machines),
         ];
         assert_eq!(order.map(|_| tab(&mut app, false)), order);
         connected(&mut app);
@@ -617,7 +625,7 @@ pub mod tests {
         key(&mut app, Key::Enter);
         assert_eq!((app.machine(), asked(&mailbox)), (Some("s"), vec!["s:/".to_owned()]));
         hear(&mut app, Event::Listed { machine: "s".into(), path: "/".into(), answer: Ok(entries(&["srv/"])) });
-        let order = [Control::Refresh, Control::Fold(Side::Files), Control::Path, Control::Tree, Control::Fold(Side::Tools)];
+        let order = [Control::Fold(Side::Files), Control::Refresh, Control::Path, Control::Tree, Control::Fold(Side::Tools)];
         assert_eq!(order.map(|_| tab(&mut app, false)), order);
         assert_eq!(tab(&mut app, true), Control::Tree);
         key(&mut app, Key::Towards(Towards::Down));

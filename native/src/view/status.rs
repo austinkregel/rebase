@@ -1,0 +1,37 @@
+//! The line at the bottom: the connection, the server, what is open, and the way Home.
+
+use iced::widget::{container, row};
+use iced::{Alignment, Element, Length};
+
+use crate::app::{App, Control, Message};
+use crate::connection::State;
+use crate::files::Tree;
+use crate::look::{self, ACCENT, BODY, GREEN, RED, SUBTLE, SURFACE, Tool, YELLOW, dot, filled, icon};
+
+const HEIGHT: f32 = 29.0;
+
+pub fn view(app: &App) -> Element<'_, Message> {
+    let (color, says) = match &app.state {
+        State::Connecting => (YELLOW, "connecting"),
+        State::Connected => (GREEN, "open"),
+        State::Lost(_) => (YELLOW, "reconnecting"),
+        State::SignedOut => (RED, "signed out"),
+    };
+    let state = row![dot(7.0, color), look::words(says, BODY, color)].spacing(7).align_y(Alignment::Center);
+    let mut line = row![state, look::short(app.access.server.host(), BODY, SUBTLE)];
+    if let Some(machine) = app.machine().and_then(|id| app.machines.get(id)) {
+        line = line.push(look::short(machine.name(), BODY, SUBTLE));
+        if let Some(milliseconds) = machine.round_trip.filter(|_| machine.connected && app.state == State::Connected) {
+            line = line.push(look::short(format!("ping {milliseconds}ms"), BODY, SUBTLE));
+        }
+    }
+    let (says, color) = match (&app.problem, app.tree().and_then(Tree::selected)) {
+        (Some(problem), _) => (problem.as_str(), RED),
+        (None, Some((path, _))) => (path, SUBTLE),
+        (None, None) => ("", SUBTLE),
+    };
+    let says = container(look::hint(look::short(says, BODY, color), says)).align_right(Length::Fill).clip(true);
+    let home = look::tool(icon::HOME, "Home", Tool::Medium, ACCENT, app.is_focused(Control::Home), Some(Message::Press(Control::Home)));
+    let line = line.push(says).push(home).spacing(12).align_y(Alignment::Center);
+    container(line).padding([0, 10]).center_y(HEIGHT).width(Length::Fill).clip(true).style(filled(SURFACE)).into()
+}

@@ -5,8 +5,9 @@ use std::collections::HashMap;
 use serde::Deserialize;
 use sunday_kit::server::Machine;
 
-/// From here on something is worth a look, in percent.
-const HIGH: u8 = 90;
+/// From here on something is worth knowing, and worth a look, in percent.
+const HIGH: u8 = 70;
+const CRITICAL: u8 = 90;
 /// This close to the temperature its maker set as the limit, a sensor is hot.
 const NEAR_LIMIT: f64 = 5.0;
 
@@ -106,8 +107,20 @@ impl Machines {
     }
 }
 
-pub fn is_high(percent: u8) -> bool {
-    percent >= HIGH
+/// How much of something is in use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Level {
+    Fine,
+    High,
+    Critical,
+}
+
+pub fn level(percent: u8) -> Level {
+    match percent {
+        CRITICAL.. => Level::Critical,
+        HIGH.. => Level::High,
+        _ => Level::Fine,
+    }
 }
 
 /// The `data` of a `stats` message, as far as it is shown (compute-agent,
@@ -226,6 +239,11 @@ pub mod tests {
         assert_eq!(alerts, Some(Alerts { count: 3, has_critical: true }));
         assert!(report(json!({ "thermal": [{ "temperature": 96.0, "sensorHigh": 80.0, "sensorCritical": 100.0 }] })).0.temperature.unwrap().is_hot);
         assert!(report(json!({ "thermal": [{ "temperature": 76.0, "sensorHigh": 80.0 }] })).0.temperature.unwrap().is_hot);
+    }
+
+    #[test]
+    fn a_full_machine_stands_out() {
+        assert_eq!([0, 69, 70, 89, 90, 100].map(level), [Level::Fine, Level::Fine, Level::High, Level::High, Level::Critical, Level::Critical]);
     }
 
     #[test]

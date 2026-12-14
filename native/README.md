@@ -1,7 +1,7 @@
 # Rebase, natively
 
-Rebase as a program for Sunday, written with [iced](https://iced.rs): no web view, and the
-look of Sunday's own screens. The app in the rest of this repository is not touched by it.
+Rebase as a program for Sunday, written with [iced](https://iced.rs): no web view, and
+Rebase's own look. The app in the rest of this repository is not touched by it.
 
 So far: the window with its columns, the machines with how they are doing, and their files as
 a tree. Next: opening and saving files, with the editor from `../editor-test`, and terminals.
@@ -10,11 +10,12 @@ a tree. Next: opening and saving files, with the editor from `../editor-test`, a
 
 | Part | |
 |---|---|
-| Machines | Those that are connected first. Figures in orange are worth a look: 90% or more, or a sensor within 5° of its limit |
-| Files | The tree of the chosen machine. The field above it takes any path |
+| Servers | Those that are connected first. Figures turn yellow at 70% and orange at 90%, the temperature within 5° of the limit of its sensor |
+| Files | The tree of the chosen server. The field above it takes any path |
 | The middle | Where files will be open |
 | Tools | Empty |
-| Home, at the top | Back to Sunday's Home. Rebase stays as it is |
+| The line at the bottom | The connection, the server, and the path of what is chosen |
+| Home, at the end of it | Back to Sunday's Home. Rebase stays as it is |
 
 Every column can be folded, and the edges between them dragged. That, the machine and the
 open folders are remembered, in `rebase.json` in the state directory.
@@ -32,12 +33,19 @@ open folders are remembered, in `rebase.json` in the state directory.
 One thread (`src/connection.rs`) talks to the compute-agent-server over the WebSocket that
 its dashboard uses. `src/app.rs` decides what each message changes, and `src/view.rs` draws.
 
+The look is that of the app in this repository: the colours of "Midnight"
+(`src/services/appearance.ts`), its sizes, and Heroicons. `src/look.rs` has all of it, and
+nothing else has a colour of its own. The letters are JetBrains Mono, which the app asks for
+by name and this one brings along.
+
 | In `src/` | |
 |---|---|
 | `machines.rs` | the machines and their figures |
 | `files.rs`, `paths.rs` | the tree, and paths on machines that can be Windows ones |
 | `layout.rs` | the columns, and what is remembered between starts |
 | `input.rs` | keys and clicks |
+| `look.rs` | colours, letters, icons, and the buttons and fields made of them |
+| `view/` | a file for each part of the window |
 
 The server has to pass `dir_list_request` on to agents. Where one doesn't, as v0.3.1, Rebase
 says so in place of the files. Agents list at most
@@ -45,8 +53,8 @@ says so in place of the files. Agents list at most
 
 ## Building
 
-It is built with `sunday-kit`, the library that Sunday's programs share: the look, the
-connection to the server and the sign-in. That isn't published. `Cargo.toml` expects Sunday
+It is built with `sunday-kit`, the library that Sunday's programs share: the connection to
+the server, the sign-in and the keyboard's ring. That isn't published. `Cargo.toml` expects Sunday
 in `../../buildroot/sunday`, seen from this folder.
 
 Exactly one renderer is built in, as in Sunday: `gpu` (wgpu) or `software` (tiny-skia).

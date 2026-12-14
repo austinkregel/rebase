@@ -15,9 +15,12 @@ const FILE: &str = "rebase.json";
 const DAMAGED: &str = "rebase.json.damaged";
 
 /// The width of a column that is folded up.
-pub const RAIL: f32 = 40.0;
+pub const RAIL: f32 = 26.0;
 /// The line between two columns, which can be dragged.
-pub const EDGE: f32 = 5.0;
+pub const EDGE: f32 = 3.0;
+/// How narrow and how wide a column can be.
+const LEAST: f32 = 120.0;
+const MOST: f32 = 560.0;
 /// What the middle always keeps, if the window is wide enough at all.
 const MIDDLE_LEAST: f32 = 360.0;
 
@@ -30,14 +33,6 @@ pub enum Side {
 
 impl Side {
     const ALL: [Side; 3] = [Side::Machines, Side::Files, Side::Tools];
-
-    fn limits(self) -> std::ops::RangeInclusive<f32> {
-        match self {
-            Side::Machines => 180.0..=420.0,
-            Side::Files => 200.0..=640.0,
-            Side::Tools => 260.0..=800.0,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -60,7 +55,7 @@ pub struct Layout {
 impl Default for Layout {
     fn default() -> Layout {
         let column = |width, is_open| Column { width, is_open };
-        Layout { machines: column(260.0, true), files: column(300.0, true), tools: column(420.0, false), machine: None, places: BTreeMap::new() }
+        Layout { machines: column(190.0, true), files: column(230.0, true), tools: column(340.0, false), machine: None, places: BTreeMap::new() }
     }
 }
 
@@ -125,7 +120,7 @@ impl Layout {
     /// way to the middle, the last one first, and have their own width again in a wider one.
     pub fn width(&self, side: Side, window: f32) -> f32 {
         let wanted = |side: Side| if self.is_open(side) { self.column(side).width } else { RAIL };
-        let least = |side: Side| if self.is_open(side) { *side.limits().start() } else { RAIL };
+        let least = |side: Side| if self.is_open(side) { LEAST } else { RAIL };
         let mut too_much = Side::ALL.map(wanted).iter().sum::<f32>() + 3.0 * EDGE + MIDDLE_LEAST - window;
         for giving in Side::ALL.into_iter().rev() {
             let gives = too_much.clamp(0.0, wanted(giving) - least(giving));
@@ -146,8 +141,7 @@ impl Layout {
         };
         let others: f32 = Side::ALL.into_iter().filter(|it| *it != side).map(|it| self.width(it, window)).sum();
         let room = window - others - 3.0 * EDGE - MIDDLE_LEAST;
-        let limits = side.limits();
-        self.column_mut(side).width = width.min(room).clamp(*limits.start(), *limits.end());
+        self.column_mut(side).width = width.min(room).clamp(LEAST, MOST);
     }
 }
 
@@ -185,16 +179,16 @@ mod tests {
     #[test]
     fn columns_give_way_to_the_middle() {
         let mut layout = Layout::default();
-        assert_eq!(widths(&layout, WINDOW), [260.0, 300.0, RAIL]);
+        assert_eq!(widths(&layout, WINDOW), [190.0, 230.0, RAIL]);
         layout.toggle(Side::Tools);
-        assert_eq!(widths(&layout, WINDOW), [260.0, 300.0, 420.0]);
+        assert_eq!(widths(&layout, WINDOW), [190.0, 230.0, 340.0]);
         // The last gives first.
-        assert_eq!(widths(&layout, 1300.0), [260.0, 300.0, 365.0]);
-        assert_eq!(widths(&layout, 1100.0), [260.0, 205.0, 260.0]);
-        assert_eq!(widths(&layout, 1050.0), [215.0, 200.0, 260.0]);
-        assert_eq!(widths(&layout, 600.0), [180.0, 200.0, 260.0]);
+        assert_eq!(widths(&layout, 1000.0), [190.0, 230.0, 211.0]);
+        assert_eq!(widths(&layout, 850.0), [190.0, 171.0, 120.0]);
+        assert_eq!(widths(&layout, 750.0), [141.0, 120.0, 120.0]);
+        assert_eq!(widths(&layout, 600.0), [120.0, 120.0, 120.0]);
         layout.toggle(Side::Machines);
-        assert_eq!(widths(&layout, 1050.0), [RAIL, 300.0, 335.0]);
+        assert_eq!(widths(&layout, 750.0), [RAIL, 230.0, 125.0]);
         assert!(!layout.is_open(Side::Machines));
     }
 
@@ -203,13 +197,13 @@ mod tests {
         let mut layout = Layout::default();
         layout.toggle(Side::Tools);
         layout.drag(Side::Machines, 320.0, WINDOW);
-        layout.drag(Side::Files, 325.0 + 250.0, WINDOW);
+        layout.drag(Side::Files, 320.0 + EDGE + 250.0, WINDOW);
         layout.drag(Side::Tools, WINDOW - 500.0, WINDOW);
         assert_eq!(widths(&layout, WINDOW), [320.0, 250.0, 500.0]);
         // Not beyond what is sensible, nor into what the middle needs.
         layout.drag(Side::Machines, 5.0, WINDOW);
-        assert_eq!(layout.width(Side::Machines, WINDOW), 180.0);
+        assert_eq!(layout.width(Side::Machines, WINDOW), LEAST);
         layout.drag(Side::Files, WINDOW, WINDOW);
-        assert_eq!(widths(&layout, WINDOW), [180.0, WINDOW - 180.0 - 500.0 - 3.0 * EDGE - MIDDLE_LEAST, 500.0]);
+        assert_eq!(widths(&layout, WINDOW), [LEAST, WINDOW - LEAST - 500.0 - 3.0 * EDGE - MIDDLE_LEAST, 500.0]);
     }
 }

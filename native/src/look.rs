@@ -1,0 +1,282 @@
+//! Rebase's own look: the colours, the type scale and the small parts of its design system, as
+//! the app in this repository has them (`src/style.css`, `src/components/ui/`).
+
+use iced::border::Radius;
+use iced::widget::text::{IntoFragment, LineHeight, Wrapping};
+use iced::widget::{Row, Text, button, container, row, scrollable, space, svg, text, text_input, tooltip};
+use iced::{Alignment, Border, Color, Element, Font, Length, Padding, Shadow, Theme, Vector, color, theme};
+use sunday_kit::widgets::ring;
+
+/// The colours of the theme "Midnight" (`src/services/appearance.ts`).
+pub const BG: Color = color!(0x1e1e1e);
+pub const SURFACE: Color = color!(0x262626);
+pub const ELEVATED: Color = color!(0x2d2d2d);
+pub const HOVER: Color = color!(0x353535);
+pub const ACTIVE: Color = color!(0x3e3e3e);
+pub const LINE: Color = color!(0x353535);
+pub const FG: Color = color!(0xe0e0e0);
+pub const MUTED: Color = color!(0xa3a3a3);
+pub const SUBTLE: Color = color!(0x767676);
+pub const ACCENT: Color = color!(0xf2778a);
+pub const GREEN: Color = color!(0x87a03b);
+/// A warning, which is orange here.
+pub const YELLOW: Color = color!(0xf08501);
+/// Something wrong.
+pub const RED: Color = color!(0xff9200);
+
+pub const MONO: &str = "JetBrains Mono";
+pub const FONT: Font = Font::with_name(MONO);
+pub const FONTS: [&[u8]; 3] = [
+    include_bytes!("../fonts/JetBrainsMono-Regular.ttf"),
+    include_bytes!("../fonts/JetBrainsMono-Italic.ttf"),
+    include_bytes!("../fonts/JetBrainsMono-SemiBold.ttf"),
+];
+
+/// A step of the type scale.
+#[derive(Debug, Clone, Copy)]
+pub struct Type {
+    pub size: f32,
+    pub height: f32,
+}
+
+/// Badges and figures.
+pub const MICRO: Type = Type { size: 9.0, height: 12.0 };
+/// Labels in capitals, and what belongs to something else.
+pub const SMALL: Type = Type { size: 11.0, height: 15.0 };
+/// Nearly everything.
+pub const BODY: Type = Type { size: 12.5, height: 18.0 };
+pub const TITLE: Type = Type { size: 13.0, height: 20.0 };
+/// The name in the empty middle.
+pub const NAME: Type = Type { size: 18.0, height: 25.0 };
+
+/// How far apart the letters of a label in capitals are, for each pixel of their size.
+const TRACKING: f32 = 0.1;
+pub const ROUND: f32 = 4.0;
+
+/// The icons, from Heroicons (icons/LICENSE).
+pub mod icon {
+    macro_rules! icons {
+        ($($name:ident = $file:literal)*) => { $(pub const $name: &[u8] = include_bytes!(concat!("../icons/", $file, ".svg"));)* };
+    }
+    icons! {
+        AGAIN = "arrow-path" UP = "arrow-up" CHARGING = "bolt" OPEN = "chevron-down" CLOSED = "chevron-right"
+        FILE = "document" FILES = "files" FOLD_LEFT = "fold-left" FOLD_RIGHT = "fold-right" FOLDER = "folder"
+        FOLDER_OPEN = "folder-open" HOME = "home" SEARCH = "search" SERVERS = "servers"
+        TERMINAL = "terminal-outline" THERMOMETER = "thermometer"
+    }
+}
+
+pub fn theme() -> Theme {
+    let palette = theme::Palette { background: BG, text: FG, primary: ACCENT, success: GREEN, warning: YELLOW, danger: RED };
+    Theme::custom("Midnight", palette)
+}
+
+pub fn settings() -> iced::Settings {
+    iced::Settings { fonts: FONTS.iter().map(|it| (*it).into()).collect(), default_font: FONT, ..iced::Settings::default() }
+}
+
+pub fn words<'a>(content: impl IntoFragment<'a>, style: Type, color: Color) -> Text<'a> {
+    text(content).size(style.size).line_height(LineHeight::Absolute(style.height.into())).font(FONT).color(color)
+}
+
+/// Words on one line. What doesn't fit is cut off.
+pub fn short<'a, M: 'a>(content: impl IntoFragment<'a>, style: Type, color: Color) -> Element<'a, M> {
+    container(words(content, style, color).wrapping(Wrapping::None)).clip(true).into()
+}
+
+/// The same, pushing what comes after it to the end of the line.
+pub fn short_wide<'a, M: 'a>(content: impl IntoFragment<'a>, style: Type, color: Color) -> Element<'a, M> {
+    container(words(content, style, color).wrapping(Wrapping::None)).width(Length::Fill).clip(true).into()
+}
+
+/// A label in capitals, with more room between the letters. iced can't space letters, so each
+/// is a text of its own: for a word or two.
+pub fn capitals<'a, M: 'a>(label: &str, style: Type, color: Color) -> Element<'a, M> {
+    let letters = label.to_uppercase().chars().map(|letter| words(letter.to_string(), style, color).into()).collect();
+    Row::from_vec(letters).spacing(style.size * TRACKING).into()
+}
+
+pub fn icon<'a>(drawing: &'static [u8], size: f32, color: Color) -> svg::Svg<'a> {
+    icon_that_lights(drawing, size, color, color)
+}
+
+/// An icon that has another colour under the pointer.
+fn icon_that_lights<'a>(drawing: &'static [u8], size: f32, color: Color, over: Color) -> svg::Svg<'a> {
+    svg(svg::Handle::from_memory(drawing)).width(size).height(size).style(move |_, status| svg::Style {
+        color: Some(match status {
+            svg::Status::Idle => color,
+            svg::Status::Hovered => over,
+        }),
+    })
+}
+
+pub fn filled(color: Color) -> impl Fn(&Theme) -> container::Style {
+    rounded(color, None, 0.0)
+}
+
+pub fn rounded(color: Color, line: Option<Color>, radius: f32) -> impl Fn(&Theme) -> container::Style {
+    let border = line.map_or(Border::default(), |color| Border { color, width: 1.0, ..Border::default() });
+    move |_| container::Style { background: Some(color.into()), border: Border { radius: radius.into(), ..border }, ..container::Style::default() }
+}
+
+/// What lies over the window: menus, and words about what is under the pointer.
+pub fn floating(_: &Theme) -> container::Style {
+    let shadow = Shadow { color: Color { a: 0.4, ..Color::BLACK }, offset: Vector::new(0.0, 8.0), blur_radius: 20.0 };
+    container::Style { shadow, ..rounded(ELEVATED, Some(LINE), 6.0)(&Theme::Dark) }
+}
+
+pub fn line_across<'a, M: 'a>() -> Element<'a, M> {
+    container(space().width(Length::Fill).height(1)).style(filled(LINE)).into()
+}
+
+/// A round mark that says with its colour how something is.
+pub fn dot<'a, M: 'a>(size: f32, color: Color) -> Element<'a, M> {
+    container(space().width(size).height(size)).style(rounded(color, None, size / 2.0)).into()
+}
+
+/// Shows words while the pointer rests on something.
+pub fn hint<'a, M: 'a>(on: impl Into<Element<'a, M>>, says: impl IntoFragment<'a>) -> Element<'a, M> {
+    const WIDEST: f32 = 420.0;
+    let says = container(words(says, SMALL, MUTED).wrapping(Wrapping::WordOrGlyph)).max_width(WIDEST).padding([4, 8]).style(floating);
+    tooltip(on, says, tooltip::Position::Bottom).gap(4).into()
+}
+
+/// The sizes of buttons with only an icon. With one the pointer makes a chip of it; a bare one
+/// only lights up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tool {
+    /// 14 pixels.
+    Small,
+    /// 16 pixels.
+    Medium,
+    /// 14 pixels, bare.
+    Bare,
+}
+
+pub fn tool<'a, M: Clone + 'a>(drawing: &'static [u8], does: &'a str, tool: Tool, color: Color, focused: bool, message: Option<M>) -> Element<'a, M> {
+    let (size, pad) = match tool {
+        Tool::Small => (14.0, 4.0),
+        Tool::Medium => (16.0, 4.0),
+        Tool::Bare => (14.0, 2.0),
+    };
+    let over = if color == SUBTLE { FG } else { color };
+    let is_bare = tool == Tool::Bare;
+    let control = button(icon_that_lights(drawing, size, color, over))
+        .padding(pad)
+        .style(move |_, status| {
+            let background = (status == button::Status::Hovered && !is_bare).then_some(HOVER.into());
+            button::Style { background, border: Border { radius: ROUND.into(), ..Border::default() }, ..button::Style::default() }
+        })
+        .on_press_maybe(message);
+    hint(ring(control, ROUND.into(), false, focused.then_some(ACCENT)), does)
+}
+
+/// Part of a list that can be pressed, as wide as the list.
+pub fn row_button<'a, M: Clone + 'a>(content: impl Into<Element<'a, M>>, height: f32, pad: Padding, is_active: bool, focused: bool, message: M) -> Element<'a, M> {
+    let control = button(container(content).center_y(Length::Fill).clip(true))
+        .width(Length::Fill)
+        .height(height)
+        .padding(pad)
+        .style(move |_, status| {
+            let background = match status {
+                _ if is_active => Some(ACTIVE),
+                button::Status::Hovered | button::Status::Pressed => Some(HOVER),
+                button::Status::Active | button::Status::Disabled => None,
+            };
+            button::Style { background: background.map(Into::into), ..button::Style::default() }
+        })
+        .on_press(message);
+    ring(control, Radius::default(), true, focused.then_some(ACCENT))
+}
+
+/// The head of a list: its name, and what can be done with it.
+pub fn section<'a, M: 'a>(name: &str, drawing: Option<&'static [u8]>, tools: Vec<Element<'a, M>>) -> Element<'a, M> {
+    const HEIGHT: f32 = 29.0;
+    let mut content = Row::new().spacing(6).align_y(Alignment::Center);
+    if let Some(drawing) = drawing {
+        content = content.push(icon(drawing, 16.0, SUBTLE));
+    }
+    let content = content.push(capitals(name, SMALL, SUBTLE));
+    let tools = Row::from_vec(tools).spacing(4).align_y(Alignment::Center);
+    container(row![content, space().width(Length::Fill), tools].align_y(Alignment::Center)).padding([0, 10]).center_y(HEIGHT).into()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tone {
+    Warning,
+    Danger,
+}
+
+/// A word or a number in a small box.
+pub fn badge<'a, M: 'a>(says: impl IntoFragment<'a>, tone: Tone) -> Element<'a, M> {
+    let (color, back) = match tone {
+        Tone::Warning => (YELLOW, Color { a: 0.2, ..YELLOW }),
+        Tone::Danger => (RED, Color { a: 0.2, ..RED }),
+    };
+    container(words(says, MICRO, color)).padding([0, 4]).style(rounded(back, None, ROUND)).into()
+}
+
+/// A field to type into. `pad` leaves room for an icon at the start.
+pub fn entry<'a, M: Clone + 'a>(id: &'static str, hint: &str, value: &str, style: Type, pad: Padding, line: Option<Color>) -> text_input::TextInput<'a, M> {
+    text_input(hint, value)
+        .id(id)
+        .size(style.size)
+        .font(FONT)
+        .line_height(LineHeight::Absolute(style.height.into()))
+        .padding(pad)
+        .style(move |_, status| {
+            let color = match (line, status) {
+                (Some(RED), _) => RED,
+                (_, text_input::Status::Focused { .. }) => ACCENT,
+                (Some(line), _) => line,
+                (None, _) => Color::TRANSPARENT,
+            };
+            text_input::Style {
+                background: if line.is_some() { ELEVATED } else { HOVER }.into(),
+                border: Border { color, width: 1.0, radius: ROUND.into() },
+                icon: SUBTLE,
+                placeholder: SUBTLE,
+                value: if line.is_some() { FG } else { MUTED },
+                selection: Color { a: 0.35, ..ACCENT },
+            }
+        })
+}
+
+/// The width of the bar beside something that is more than fits.
+pub const BAR: f32 = 10.0;
+
+/// Something that may be more than fits. The bar shows only when it is.
+pub fn scrolling<'a, M: 'a>(id: &'static str, content: impl Into<Element<'a, M>>) -> scrollable::Scrollable<'a, M> {
+    let bar = scrollable::Scrollbar::new().width(BAR).scroller_width(BAR);
+    scrollable(content).id(id).direction(scrollable::Direction::Vertical(bar)).style(|theme, status| {
+        let is_held = match status {
+            scrollable::Status::Hovered { is_vertical_scrollbar_hovered: it, .. } => it,
+            scrollable::Status::Dragged { is_vertical_scrollbar_dragged: it, .. } => it,
+            scrollable::Status::Active { .. } => false,
+        };
+        let mut style = scrollable::default(theme, status);
+        style.vertical_rail.background = None;
+        style.vertical_rail.scroller = scrollable::Scroller {
+            background: if is_held { SUBTLE } else { ACTIVE }.into(),
+            border: Border { radius: (BAR / 2.0).into(), ..Border::default() },
+        };
+        style
+    })
+}
+
+/// A line over the text that says what is special about it.
+pub fn banner<'a, M: 'a>(says: impl IntoFragment<'a>, color: Color, actions: Vec<Element<'a, M>>) -> Element<'a, M> {
+    let says = words(says, SMALL, color).width(Length::Fill).wrapping(Wrapping::WordOrGlyph);
+    let content = row![says].extend(actions).spacing(10).align_y(Alignment::Center);
+    iced::widget::column![container(content).padding([5, 10]).width(Length::Fill).style(filled(SURFACE)), line_across()].into()
+}
+
+/// A button with words.
+pub fn push<'a, M: Clone + 'a>(label: &'a str, focused: bool, message: M) -> Element<'a, M> {
+    let control = button(words(label, BODY, MUTED).wrapping(Wrapping::None)).padding([4, 10]).on_press(message).style(|_, status| button::Style {
+        background: (status == button::Status::Hovered).then_some(HOVER.into()),
+        border: Border { color: LINE, width: 1.0, radius: ROUND.into() },
+        ..button::Style::default()
+    });
+    ring(control, ROUND.into(), false, focused.then_some(ACCENT))
+}
