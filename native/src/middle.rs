@@ -752,7 +752,17 @@ impl Middle {
                 }
             }
             Action::Split(id, side) => self.split(id, side),
-            Action::Nothing | Action::Copy(_) | Action::Open(_) | Action::Name(_) | Action::Delete(_) | Action::Change { .. } | Action::Terminal { .. } | Action::Project(_) | Action::ReadAgain(_) => {}
+            Action::SaveAll => {
+                let all: Vec<TabId> = self.tabs.iter().filter(|(_, tab)| tab.is_modified()).map(|(id, _)| *id).collect();
+                all.into_iter().for_each(|id| self.save_tab(id, false));
+            }
+            Action::Edit(name) => {
+                let Some((id, text)) = self.shown().and_then(|(id, tab)| Some((id, tab.text()?))) else { return Task::none() };
+                if let Some(command) = text.editor.commands().into_iter().find(|it| it.label == name) {
+                    return self.update(Message::Editor(id, command.message));
+                }
+            }
+            Action::Machine(_) | Action::Press(_) | Action::Shortcut(_) | Action::Nothing | Action::Copy(_) | Action::Open(_) | Action::Name(_) | Action::Delete(_) | Action::Change { .. } | Action::Terminal { .. } | Action::Project(_) | Action::ReadAgain(_) => {}
         }
         Task::none()
     }

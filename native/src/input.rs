@@ -43,6 +43,8 @@ pub enum Shortcut {
     Clear,
     /// Between a text and what it says.
     Preview,
+    /// The command palette, or away with it.
+    Palette,
 }
 
 /// Whether a terminal that has the keyboard gives a shortcut away. Programs there have a use
@@ -85,10 +87,46 @@ fn shortcut(key: &keyboard::Key, modifiers: Modifiers) -> Option<(Shortcut, Reac
             ("v", true) => usual(Shortcut::Preview),
             ("f", true) => always(Shortcut::Find),
             ("k", true) => always(Shortcut::Clear),
+            ("p", true) => always(Shortcut::Palette),
             _ => None,
         },
         _ => None,
     }
+}
+
+/// What a shortcut is called, or nothing if there is none here.
+pub fn keys(wanted: Shortcut, is_in_terminal: bool) -> &'static str {
+    const ALL: &[&str] = &[
+        "Ctrl+S", "Ctrl+W", "Ctrl+Shift+W", "Ctrl+Tab", "Ctrl+Shift+Tab", "Ctrl+\\", "Ctrl+Shift+\\", "Ctrl+B", "Ctrl+J", "F6", "Shift+F6",
+        "Ctrl+`", "Ctrl+Shift+F", "Ctrl+Shift+K", "Ctrl+Shift+V", "Ctrl+Shift+P",
+    ];
+    let does = |keys: &str| match read_keys(keys).and_then(|(key, modifiers)| shortcut(&key, modifiers)) {
+        Some((it, reach)) => it == wanted && (reach == Reach::Everywhere || !is_in_terminal),
+        None => false,
+    };
+    ALL.iter().copied().find(|keys| does(keys)).unwrap_or_default()
+}
+
+/// Whether the window takes these keys for itself, so that a text never has them.
+pub fn is_for_the_window(keys: &str) -> bool {
+    read_keys(keys).is_some_and(|(key, modifiers)| shortcut(&key, modifiers).is_some())
+}
+
+/// The keys that are written like this.
+fn read_keys(keys: &str) -> Option<(keyboard::Key, Modifiers)> {
+    let mut parts: Vec<&str> = keys.split('+').collect();
+    let key = match parts.pop()? {
+        "Tab" => keyboard::Key::Named(Named::Tab),
+        "F6" => keyboard::Key::Named(Named::F6),
+        key => keyboard::Key::Character(key.to_lowercase().into()),
+    };
+    let modifiers = parts.into_iter().map(|it| match it {
+        "Ctrl" => Some(Modifiers::CTRL),
+        "Shift" => Some(Modifiers::SHIFT),
+        "Alt" => Some(Modifiers::ALT),
+        _ => None,
+    });
+    Some((key, modifiers.collect::<Option<Vec<_>>>()?.into_iter().fold(Modifiers::empty(), |all, it| all | it)))
 }
 
 /// Whether a text doesn't get this, because it is a shortcut of the window.
@@ -167,6 +205,28 @@ mod tests {
         assert_eq!(press(Named::Escape, used), Some(Key::Escape));
         assert_eq!(press(Named::ArrowDown, used), Some(Key::Towards(Towards::Down)));
     }
+    #[test]
+    fn shortcuts_have_names() {
+        use Shortcut as S;
+        for (shortcut, keys_here, in_terminal) in [
+            (S::Save, "Ctrl+S", ""),
+            (S::Close, "Ctrl+W", "Ctrl+Shift+W"),
+            (S::Turn { back: true }, "Ctrl+Shift+Tab", "Ctrl+Shift+Tab"),
+            (S::Split(Direction::Right), "Ctrl+\\", ""),
+            (S::Split(Direction::Down), "Ctrl+Shift+\\", "Ctrl+Shift+\\"),
+            (S::Fold(Side::Tools), "Ctrl+J", ""),
+            (S::Fold(Side::Files), "", ""),
+            (S::Region { back: true }, "Shift+F6", "Shift+F6"),
+            (S::Terminal, "Ctrl+`", "Ctrl+`"),
+            (S::Palette, "Ctrl+Shift+P", "Ctrl+Shift+P"),
+        ] {
+            assert_eq!((keys(shortcut, false), keys(shortcut, true)), (keys_here, in_terminal), "{shortcut:?}");
+        }
+        // The editor unfolds everything with the first, and the window folds its tools with it.
+        assert!(is_for_the_window("Ctrl+J") && is_for_the_window("Ctrl+Shift+P"));
+        assert!(!is_for_the_window("Ctrl+K") && !is_for_the_window("Alt+↑") && !is_for_the_window(""));
+    }
+
     #[test]
     fn shortcuts() {
         let (none, shift, ctrl) = (Modifiers::empty(), Modifiers::SHIFT, Modifiers::CTRL);

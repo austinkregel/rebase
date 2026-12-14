@@ -5,8 +5,9 @@ Rebase's own look. The app in the rest of this repository is not touched by it.
 
 So far: the window with its columns, the machines with how they are doing, their files as a
 tree where they are made, renamed and deleted, opening, editing and saving them in tabs and
-splits, viewers for files that aren't text, terminals in the same tabs, projects, and the
-state of git. Next: the command palette, notifications and settings. What texts are edited with is in [docs/editor.md](docs/editor.md).
+splits, viewers for files that aren't text, terminals in the same tabs, projects, the state
+of git, and a command palette. Next: notifications and settings. What texts are edited with is
+in [docs/editor.md](docs/editor.md).
 
 ## The window
 
@@ -118,6 +119,7 @@ Nearly all keys are for the program in the terminal. These are for the window:
 
 | Key in a terminal | |
 |---|---|
+| Ctrl+Shift+P | the command palette |
 | Ctrl+Tab, Shift+F6 | the next tab; out of the terminal |
 | Ctrl+Shift+C, Ctrl+Shift+V | copy and paste |
 | Ctrl+Shift+F | find in what was printed. The newest match comes first; Enter and ↑ go back, ↓ forward, Esc closes it |
@@ -126,10 +128,19 @@ Nearly all keys are for the program in the terminal. These are for the window:
 | Ctrl+Shift+\ | put the tab in a new part below |
 | Shift+Page Up, Shift+Page Down | scroll |
 
+### The command palette
+
+Ctrl+Shift+P opens a list of everything that can be done now, with its keys: what the buttons
+and menus do, going to a server, project or terminal, and the commands of the editor for the
+text that shows. Letters of a name are enough to find it, as long as they are in order: `tsb`
+finds "Toggle Servers Sidebar". ↑, ↓, Page Up and Page Down choose, Enter does it, and Esc or
+the same keys close the list.
+
 ### Keys
 
 | Key | |
 |---|---|
+| Ctrl+Shift+P | the command palette |
 | Ctrl+` | a new terminal on the chosen server |
 | Tab, Shift+Tab | the next or previous part of the window |
 | Enter, Space | press a button, choose a machine, open or close a folder, open a project |
@@ -172,7 +183,8 @@ by name and this one brings along.
 | `viewers.rs`, `viewers/` | files that aren't text: what one is, reading as much of it as is needed, and decoding and drawing it beside the window's own thread |
 | `terminals.rs` | one terminal: what it is doing, and when it can be told to go to a folder. The terminal itself is the kit's |
 | `git.rs` | what git says about a folder, and when to ask it |
-| `front.rs` | menus and questions, in front of the window |
+| `front.rs` | what is in front of the window: menus, questions and the command palette |
+| `palette.rs`, `app/commands.rs` | the command palette: finding a command, and which there are |
 | `input.rs` | keys and clicks |
 | `around.rs` | a widget for what iced's own don't tell |
 | `apart.rs` | a widget that keeps what one tab remembers away from the next |

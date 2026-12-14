@@ -24,6 +24,7 @@ pub mod layout;
 pub mod look;
 pub mod machines;
 pub mod middle;
+pub mod palette;
 pub mod panes;
 pub mod paths;
 pub mod projects;

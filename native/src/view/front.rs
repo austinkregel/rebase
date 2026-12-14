@@ -1,11 +1,11 @@
-//! What stands in front of the window: a menu, or a question.
+//! What stands in front of the window: a menu, a question, or the command palette.
 
 use iced::widget::{Column, Row, button, column, container, mouse_area, opaque, pin, responsive, space, stack};
-use iced::{Color, Element, Length, Shadow, Vector};
+use iced::{Color, Element, Length};
 
 use crate::app::{ANSWER, App, Message};
 use crate::front::{Action, Front, Item, Kind, Menu, Question};
-use crate::look::{self, ACCENT, BODY, ELEVATED, FG, HOVER, LINE, MUTED, RED, SUBTLE, TITLE, rounded};
+use crate::look::{self, ACCENT, BODY, FG, HOVER, LINE, MUTED, RED, SUBTLE, TITLE};
 
 const MENU: &str = "menu";
 /// How wide a question is at most.
@@ -21,6 +21,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
             stack![opaque(away), pin(opaque(menu)).x(at.x).y(at.y)].into()
         })
         .into(),
+        Some(Front::Palette(it)) => super::palette::view(it),
         Some(Front::Question(it)) => {
             let dark = Color { a: 0.4, ..Color::BLACK };
             opaque(container(question(it, app.is_by_key())).center(Length::Fill).padding(16).style(look::filled(dark)))
@@ -71,11 +72,10 @@ fn question(question: &Question, is_by_key: bool) -> Element<'_, Message> {
         container(look::words(question.says.as_str(), BODY, MUTED)).padding(iced::Padding { top: 8.0, bottom: 16.0, ..iced::Padding::ZERO }),
         container(answers).align_right(Length::Fill),
     ];
-    let shadow = Shadow { color: Color { a: 0.5, ..Color::BLACK }, offset: Vector::new(0.0, 12.0), blur_radius: 32.0 };
     container(content)
         .padding(16)
         .max_width(WIDEST)
-        .style(move |theme| container::Style { shadow, ..rounded(ELEVATED, Some(LINE), 8.0)(theme) })
+        .style(look::raised)
         .into()
 }
 

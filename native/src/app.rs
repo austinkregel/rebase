@@ -1,6 +1,7 @@
 //! What the window knows, and what each message changes. `view.rs` only draws it. What has to do
-//! with projects is in `app/projects.rs`.
+//! with projects is in `app/projects.rs`, and what the command palette lists in `app/commands.rs`.
 
+mod commands;
 mod projects;
 
 use std::cell::Cell;
@@ -15,7 +16,7 @@ use sunday_kit::console;
 use sunday_kit::terminal::{self, Wish};
 use sunday_kit::unsaved::Teller;
 
-use crate::around::place_of;
+use crate::around::{self, Scroll, place_of};
 use crate::connection::{self, Answer, Change, Command, Event, Handle, NotChanged, State};
 use crate::files::{Kind, Named, Of, Place, Towards, Tree};
 use crate::front::{self, Action, Front, Item, Menu, Question};
@@ -43,6 +44,9 @@ pub const MACHINES: &str = "machines";
 pub const FIND: &str = "find";
 /// The field in a question.
 pub const ANSWER: &str = "answer";
+/// The field in the palette, and its list.
+pub const PALETTE: &str = "palette";
+pub const COMMANDS: &str = "commands";
 /// The fields for a project's name, and for a folder of it.
 pub const PROJECT: &str = "project";
 pub const FOLDER: &str = "folder";
@@ -91,8 +95,9 @@ pub enum Control {
     NewTerminal,
     /// The field for what is looked for in a terminal.
     Find,
-    /// The field in a question that is in front of the window.
+    /// The field in a question that is in front of the window, and that of the palette.
     Answer,
+    Palette,
 }
 
 impl Control {
@@ -104,6 +109,7 @@ impl Control {
             Control::Name => NAME,
             Control::Find => FIND,
             Control::Answer => ANSWER,
+            Control::Palette => PALETTE,
             Control::ProjectName => PROJECT,
             Control::ProjectFolder => FOLDER,
             _ => return None,
@@ -135,6 +141,8 @@ pub enum Message {
     /// What is typed in a question, and Enter there.
     Answer(String),
     Answered,
+    /// What is typed in the palette.
+    Wanted(String),
     /// A button.
     Press(Control),
     Machine(String),
@@ -328,6 +336,12 @@ impl App {
                     self.ask_account(machine, folder, value);
                 }
             }
+            Message::Wanted(typed) => {
+                if let Some(Front::Palette(palette)) = &mut self.front {
+                    palette.typed(typed);
+                    task = around::scroll(COMMANDS, Scroll::Start);
+                }
+            }
             Message::Answered => {
                 if let Some(action) = self.front.as_ref().and_then(Front::chosen) {
                     task = self.act(action);
@@ -432,6 +446,7 @@ impl App {
                 task = match self.keyboard() {
                     // A question keeps the keyboard in its field.
                     Some(Control::Answer) => operation::focus(ANSWER),
+                    Some(Control::Palette) => operation::focus(PALETTE),
                     _ => Task::batch(fields.map(ask)),
                 };
             }
@@ -470,7 +485,9 @@ impl App {
                 None => operation::focus("nothing"),
             },
         };
-        Task::batch([task, settled, scroll, fields])
+        // The field that had the keyboard loses it first: what was done can give it to one that only
+        // the editor knows, as the one for what to find.
+        fields.chain(Task::batch([task, settled, scroll]))
     }
 
     /// What is in the column with the files. Another thing begins at its top.
@@ -488,6 +505,7 @@ impl App {
         match &self.front {
             None => self.focus,
             Some(Front::Question(question)) if question.field.is_some() => Some(Control::Answer),
+            Some(Front::Palette(_)) => Some(Control::Palette),
             Some(_) => None,
         }
     }
@@ -1120,7 +1138,16 @@ impl App {
                 Key::Towards(towards) => front.step(towards),
                 Key::Escape => self.front = None,
                 Key::Enter => return front.chosen().map_or_else(Task::none, |action| self.act(action)),
-                Key::Page { .. } | Key::Menu | Key::Rename | Key::Delete => {}
+                Key::Page { back } => {
+                    if let Front::Palette(palette) = front {
+                        palette.page(back);
+                    }
+                }
+                Key::Menu | Key::Rename | Key::Delete => {}
+            }
+            if let Some(Front::Palette(palette)) = &self.front {
+                let (top, height) = palette.row();
+                return around::scroll(COMMANDS, Scroll::To { top, height });
             }
             return Task::none();
         }
@@ -1202,12 +1229,17 @@ impl App {
     }
 
     fn shortcut(&mut self, shortcut: Shortcut) -> Task<Message> {
+        if shortcut == Shortcut::Palette && matches!(self.front, Some(Front::Palette(_))) {
+            self.front = None;
+            return Task::none();
+        }
         if self.front.is_some() {
             return Task::none();
         }
         let shown = self.middle.panes.shown();
         let terminal = self.middle.shown_terminal().map(|(id, _)| id);
         match (shortcut, shown) {
+            (Shortcut::Palette, _) => self.open_palette(),
             (Shortcut::Terminal, _) => self.new_terminal(),
             (Shortcut::Find, _) => {
                 if let Some(id) = terminal {
@@ -1254,7 +1286,7 @@ impl App {
             Control::Part(_) | Control::ProjectName | Control::ProjectFolder | Control::SaveProject | Control::CancelProject => Some(Side::Files),
             Control::NewProject | Control::RenameProject | Control::LeaveProject => Some(Side::Files),
             Control::Fold(side) => Some(side),
-            Control::Project | Control::Git | Control::Home | Control::SignIn | Control::Text | Control::Act | Control::NewTerminal | Control::Find | Control::Answer => None,
+            Control::Project | Control::Git | Control::Home | Control::SignIn | Control::Text | Control::Act | Control::NewTerminal | Control::Find | Control::Answer | Control::Palette => None,
         }
     }
 
@@ -1329,6 +1361,25 @@ impl App {
                 self.do_with_project(does, at);
             }
             Action::ReadAgain(path) => self.change_tree(|tree| tree.read_folder(&path)),
+            Action::Machine(id) => {
+                self.focus = Some(Control::Machines);
+                self.choose(&id);
+            }
+            Action::Press(control) => {
+                // What it is about can be in a column that is folded.
+                if let Some(side) = Self::column(control).filter(|side| !self.layout.is_open(*side)) {
+                    self.fold(side);
+                }
+                self.focus = Some(control);
+                return self.press(control);
+            }
+            // First the keyboard goes back to where it was. A new terminal is on the machine of the
+            // one that has it, and some commands of the editor give it to a field of their own.
+            Action::Shortcut(shortcut) => return self.settle().chain(self.shortcut(shortcut)),
+            Action::Edit(_) => {
+                self.focus = Some(Control::Text);
+                return self.settle().chain(self.middle.act(action).map(Message::Middle));
+            }
             Action::Terminal { machine, folder, user } => self.open_terminal(machine, folder, user),
             action => return self.middle.act(action).map(Message::Middle),
         }
@@ -1397,7 +1448,7 @@ impl App {
             }
             Control::SaveProject => self.take_edit(),
             Control::CancelProject => self.drop_edit(),
-            Control::Search | Control::Machines | Control::Path | Control::Tree | Control::Name | Control::Text | Control::Find | Control::Answer => {}
+            Control::Search | Control::Machines | Control::Path | Control::Tree | Control::Name | Control::Text | Control::Find | Control::Answer | Control::Palette => {}
             Control::ProjectName | Control::ProjectFolder => {}
         }
         Task::none()
@@ -1803,6 +1854,7 @@ pub mod tests {
         let action = match app.front.as_ref().expect("something to choose from") {
             Front::Menu(menu) => menu.items.iter().find(|item| item.label == label && !item.is_off).map(|item| item.action.clone()),
             Front::Question(question) => question.answers.iter().find(|(it, ..)| it == label).map(|(.., action)| action.clone()),
+            Front::Palette(palette) => palette.found().find(|it| it.name == label).map(|it| it.action.clone()),
         };
         let _ = app.update(Message::Choose(action.expect("it is offered")));
     }

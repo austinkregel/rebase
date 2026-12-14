@@ -9,7 +9,7 @@ use iced::font::Weight;
 use iced::border::Radius;
 use iced::widget::text::{IntoFragment, LineHeight, Wrapping};
 use iced::widget::{Row, Text, button, container, row, scrollable, space, svg, text, text_input, tooltip};
-use iced::{Alignment, Border, Color, Element, Font, Length, Padding, Shadow, Theme, Vector, color, theme};
+use iced::{Alignment, Border, Color, Element, Font, Length, Padding, Theme, color, theme};
 use iced_code_editor::{CodeEditor, IndentStyle, Style, from_iced_theme, register_syntax_theme};
 use sunday_kit::style::{FALLBACK, face};
 use sunday_kit::terminal::{Look, Typeface};
@@ -174,6 +174,8 @@ pub fn editor(text: &str, syntax: &str) -> CodeEditor {
     // Rebase has none, and on long lines they take minutes (docs/editor.md).
     editor.set_bracket_pair_colorization_enabled(false);
     editor.set_indent_style(IndentStyle::Spaces(2));
+    // The window has one for everything.
+    editor.set_command_palette_enabled(false);
     editor
 }
 
@@ -248,10 +250,16 @@ pub fn rounded(color: Color, line: Option<Color>, radius: f32) -> impl Fn(&Theme
     move |_| container::Style { background: Some(color.into()), border: Border { radius: radius.into(), ..border }, ..container::Style::default() }
 }
 
-/// What lies over the window: menus, and words about what is under the pointer.
-pub fn floating(_: &Theme) -> container::Style {
-    let shadow = Shadow { color: Color { a: 0.4, ..Color::BLACK }, offset: Vector::new(0.0, 8.0), blur_radius: 20.0 };
-    container::Style { shadow, ..rounded(ELEVATED, Some(LINE), 6.0)(&Theme::Dark) }
+/// What lies over the window: menus, and words about what is under the pointer. It has no shadow:
+/// without a GPU, iced draws the whole shadow again whenever a part of the window is drawn again,
+/// and what is around it gets darker each time.
+pub fn floating(theme: &Theme) -> container::Style {
+    rounded(ELEVATED, Some(LINE), 6.0)(theme)
+}
+
+/// What the rest of the window waits for. Without a shadow too.
+pub fn raised(theme: &Theme) -> container::Style {
+    rounded(ELEVATED, Some(LINE), 8.0)(theme)
 }
 
 pub fn line_across<'a, M: 'a>() -> Element<'a, M> {
@@ -387,6 +395,18 @@ pub fn entry<'a, M: Clone + 'a>(id: &'static str, hint: &str, value: &str, style
                 selection: Color { a: 0.35, ..ACCENT },
             }
         })
+}
+
+/// A field that is a part of something else and has no line of its own.
+pub fn bare_entry<'a, M: Clone + 'a>(id: &'static str, hint: &str, value: &str, style: Type, pad: Padding) -> text_input::TextInput<'a, M> {
+    entry(id, hint, value, style, pad, None).style(|_, _| text_input::Style {
+        background: Color::TRANSPARENT.into(),
+        border: Border::default(),
+        icon: SUBTLE,
+        placeholder: SUBTLE,
+        value: FG,
+        selection: Color { a: 0.35, ..ACCENT },
+    })
 }
 
 /// The width of the bar beside something that is more than fits.

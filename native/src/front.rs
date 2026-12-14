@@ -1,10 +1,14 @@
-//! What stands in front of the window until it is answered: a menu, or a question.
+//! What stands in front of the window until it is answered: a menu, a question, or the command
+//! palette (`palette.rs`).
 
 use iced::widget::pane_grid::Direction;
 use iced::{Point, Size};
 
+use crate::app::Control;
 use crate::connection::Change;
 use crate::files::{Named, Of, Towards};
+use crate::input::Shortcut;
+use crate::palette::Palette;
 use crate::panes::TabId;
 use crate::projects::Does;
 
@@ -39,6 +43,14 @@ pub enum Action {
     Project(Does),
     /// A folder is read once more.
     ReadAgain(String),
+    SaveAll,
+    /// Shows the files of a server.
+    Machine(String),
+    /// What a button does, and what keys do.
+    Press(Control),
+    Shortcut(Shortcut),
+    /// A command of the editor, by its name, for the text that shows.
+    Edit(String),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -106,6 +118,7 @@ pub struct Question {
 pub enum Front {
     Menu(Menu),
     Question(Question),
+    Palette(Palette),
 }
 
 impl Question {
@@ -163,6 +176,7 @@ impl Front {
     pub fn step(&mut self, towards: Towards) {
         match self {
             Front::Menu(menu) => menu.step(towards),
+            Front::Palette(palette) => palette.step(towards),
             Front::Question(question) => {
                 let last = question.answers.len() - 1;
                 question.chosen = match towards {
@@ -180,6 +194,7 @@ impl Front {
         match self {
             Front::Menu(menu) => menu.chosen.map(|at| menu.items[at].action.clone()),
             Front::Question(question) => Some(question.answers[question.chosen].2.clone()),
+            Front::Palette(palette) => palette.action(),
         }
     }
 }
