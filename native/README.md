@@ -5,7 +5,7 @@ Rebase's own look. The app in the rest of this repository is not touched by it.
 
 So far: the window with its columns, the machines with how they are doing, their files as a
 tree where they are made, renamed and deleted, opening, editing and saving them in tabs and
-splits, and terminals in the same tabs. Next: projects. What texts are edited with is in [docs/editor.md](docs/editor.md).
+splits, terminals in the same tabs, and projects. Next: the state of git. What texts are edited with is in [docs/editor.md](docs/editor.md).
 
 ## The window
 
@@ -13,14 +13,15 @@ splits, and terminals in the same tabs. Next: projects. What texts are edited wi
 |---|---|
 | Servers | Those that are connected first. Figures turn yellow at 70% and orange at 90%, the temperature within 5° of the limit of its sensor |
 | Files | The tree of the chosen server. The field above it takes any path. What can be done with a file or folder is in the menu of the right button, and beside the lines the one for the folder at the top |
+| Projects | In the same column, behind the second button over it: the projects of all servers, with their folders. The third is there while one is open |
 | The middle | The open files and terminals, in tabs. A tab can be dragged to another place among the tabs, or to a side of a part to split it. It stays when another server is chosen |
 | Tools | The terminals that are open, and a button for another one |
-| The line at the bottom | The connection, the server, the path of the file or whose terminal it is, how many files have changes that aren't saved, and a button for a new terminal |
+| The line at the bottom | The project that is open, with the way out of it, the connection, the server, the path of the file or whose terminal it is, how many files have changes that aren't saved, and a button for a new terminal |
 | Home, at the end of it | Back to Sunday's Home. Rebase stays as it is |
 
 Every column can be folded, and the edges between columns and between parts of the middle
 dragged. That, the machine, the open folders and the open files are remembered, in
-`rebase.json` in the state directory. What is in the files is not: a file is read again when
+`rebase.json` in the state directory, and projects in `projects.json` beside it. What is in the files is not: a file is read again when
 its tab shows, and changes that weren't saved are gone with the program. Sunday is told which
 files those are, and asks before it closes Rebase.
 
@@ -31,6 +32,30 @@ A name is typed where it will be, in the tree. Enter takes it, and so does going
 something else; Esc doesn't. If it can't be had, the line below says why, and another can be
 typed. Open files go along when they or their folder are renamed, and close when they are
 deleted. Deleting asks first, and so does anything in a folder that the system needs.
+
+### Projects
+
+A project is a name for some folders of one server. "New Project from Folder", in the menu of
+a folder, makes one, and so does the button over the list. More folders are added in the
+project's menu by their path, or with "Add to …" in the menu of a folder. A folder that is in
+another one of the same project can't be added, so that no file is there twice. Deleting a
+project deletes no files.
+
+Pressing a project shows its folders, and pressing twice opens it. The window is for that
+project alone then:
+
+- The column shows its folders, and only its server is left of the others, which are folded.
+  They can be opened.
+- The middle has the tabs, splits and terminals of the project. Those of other projects, and
+  those without one, stay as they were: nothing is closed, and changes that aren't saved are
+  still there. A dot beside a project in the list says that it has some.
+- A new terminal starts in its first folder.
+
+The ◆ in the line at the bottom leads out of it, back to what was open before. Rebase starts
+with the project that was open last.
+
+If a server comes back under another id, because it was set up again for example, its projects
+go along, as long as only one server can be meant. "Move to Another Server…" does that by hand.
 
 ### Terminals
 
@@ -72,11 +97,11 @@ Nearly all keys are for the program in the terminal. These are for the window:
 |---|---|
 | Ctrl+` | a new terminal on the chosen server |
 | Tab, Shift+Tab | the next or previous part of the window |
-| Enter, Space | press a button, choose a machine, open or close a folder |
+| Enter, Space | press a button, choose a machine, open or close a folder, open a project |
 | ↑ ↓ Home End | move in a list |
 | → ← | open a folder and go into it; close it and go out |
 | Esc | empty the search; put the path back; give up a name; close a menu or a question |
-| F2, Delete | rename or delete what is selected in the tree |
+| F2, Delete | rename or delete what is selected in the tree, or the project |
 | Menu, Shift+F10 | what can be done with it |
 | F6, Shift+F6 | the next or previous of: the servers, the files, every part of the middle. In a text Tab is for the text, so this is the way out |
 | Ctrl+S | save |
@@ -99,6 +124,9 @@ by name and this one brings along.
 |---|---|
 | `connection/requests.rs` | reading, saving, making, renaming and deleting files on machines |
 | `machines.rs` | the machines and their figures |
+| `app/projects.rs` | what is done with projects: the list, the forms, opening one and leaving it |
+| `projects.rs` | which projects there are |
+| `kept.rs` | files in the state directory. A damaged one is put aside and said to be, never overwritten |
 | `files.rs`, `paths.rs` | the tree, and paths on machines that can be Windows ones |
 | `layout.rs` | the columns, and what is remembered between starts |
 | `middle.rs` | what is open: what is done with tabs, and what that needs from the window |
@@ -115,8 +143,8 @@ by name and this one brings along.
 | `view/` | a file for each part of the window |
 
 What is asked of machines is in `src/connection/requests.rs`. Files are read and changed in
-parts ([docs/PROTOCOL-RANGED-IO.md](../docs/PROTOCOL-RANGED-IO.md)), which takes versions after
-v0.3.1 of compute-agent-server and v0.0.58 of compute-agent. With an older server Rebase says
+parts ([docs/PROTOCOL-RANGED-IO.md](../docs/PROTOCOL-RANGED-IO.md)), which takes v0.3.2 of
+compute-agent-server and v0.0.59 of compute-agent, or later ones. With an older server Rebase says
 so, and with an older agent files can only be read. Agents list at most 5,000 names of a folder;
 Rebase says when there are more.
 

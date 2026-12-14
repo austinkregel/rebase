@@ -1,12 +1,11 @@
 //! What stands in front of the window: a menu, or a question.
 
 use iced::widget::{Column, Row, button, column, container, mouse_area, opaque, pin, responsive, space, stack};
-use iced::{Border, Color, Element, Length, Shadow, Vector};
-use sunday_kit::widgets::ring;
+use iced::{Color, Element, Length, Shadow, Vector};
 
 use crate::app::{ANSWER, App, Message};
 use crate::front::{Action, Front, Item, Kind, Menu, Question};
-use crate::look::{self, ACCENT, BG, BODY, ELEVATED, FG, HOVER, LINE, MUTED, RED, ROUND, SUBTLE, TITLE, rounded};
+use crate::look::{self, ACCENT, BODY, ELEVATED, FG, HOVER, LINE, MUTED, RED, SUBTLE, TITLE, rounded};
 
 const MENU: &str = "menu";
 /// How wide a question is at most.
@@ -87,9 +86,5 @@ fn answer<'a>(label: &'a str, kind: Kind, is_focused: bool, action: &Action) -> 
         Kind::Main => ACCENT,
         Kind::Danger => RED,
     };
-    let control = button(look::words(label, BODY, BG)).padding([5, 11]).on_press(message).style(move |_, status| {
-        let color = if status == button::Status::Hovered { Color { a: 0.9, ..back } } else { back };
-        button::Style { background: Some(color.into()), border: Border { radius: ROUND.into(), ..Border::default() }, ..button::Style::default() }
-    });
-    ring(control, ROUND.into(), false, is_focused.then_some(FG))
+    look::main_push(label, back, is_focused, message)
 }

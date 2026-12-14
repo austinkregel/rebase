@@ -1,13 +1,14 @@
 //! The line at the bottom: the connection, the server, what is open, and the way Home.
 
-use iced::widget::{container, row};
-use iced::{Alignment, Element, Length};
+use iced::widget::{button, container, row, text::Wrapping};
+use iced::{Alignment, Border, Element, Length};
+use sunday_kit::widgets::ring;
 
 use super::terminal;
 use crate::app::{App, Control, Message};
 use crate::connection::State;
 use crate::files::Tree;
-use crate::look::{self, ACCENT, BODY, GREEN, RED, SUBTLE, SURFACE, Tool, YELLOW, dot, filled, icon};
+use crate::look::{self, ACCENT, BODY, GREEN, HOVER, RED, ROUND, SUBTLE, SURFACE, Tool, YELLOW, dot, filled, icon};
 
 const HEIGHT: f32 = 29.0;
 
@@ -19,7 +20,8 @@ pub fn view(app: &App) -> Element<'_, Message> {
         State::SignedOut => (RED, "signed out"),
     };
     let state = row![dot(7.0, color), look::words(says, BODY, color)].spacing(7).align_y(Alignment::Center);
-    let mut line = row![state, look::short(app.access.server.host(), BODY, SUBTLE)];
+    let mut line = row![].push(app.open_one().map(|project| project_button(app, &project.name)));
+    line = line.push(state).push(look::short(app.access.server.host(), BODY, SUBTLE));
     if let Some(machine) = app.machine().and_then(|id| app.machines.get(id)) {
         line = line.push(look::short(machine.name(), BODY, SUBTLE));
         if let Some(milliseconds) = machine.round_trip.filter(|_| machine.connected && app.state == State::Connected) {
@@ -29,7 +31,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let shown = match (app.middle.shown(), app.middle.shown_terminal()) {
         (Some((_, tab)), _) => Some(tab.path.clone()),
         (_, Some((_, it))) => Some(terminal::place(app, it)),
-        (None, None) => app.tree().and_then(Tree::selected).map(|(path, _)| path.to_owned()),
+        (None, None) => app.tree().and_then(Tree::selected_path).map(str::to_owned),
     };
     let (says, color) = match &app.problem {
         Some(problem) => (problem.clone(), RED),
@@ -45,4 +47,16 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let terminal = look::tool(icon::NEW_TERMINAL, "New terminal (Ctrl+`)", Tool::Medium, SUBTLE, app.is_focused(Control::NewTerminal), new);
     let line = line.push(terminal).push(home).spacing(12).align_y(Alignment::Center);
     container(line).padding([0, 10]).center_y(HEIGHT).width(Length::Fill).clip(true).style(filled(SURFACE)).into()
+}
+
+/// Says that the window is for one project, and is the way out.
+fn project_button<'a>(app: &App, name: &str) -> Element<'a, Message> {
+    const WIDEST: f32 = 180.0;
+    let name = look::fitted(&format!("◆ {name}"), BODY, WIDEST);
+    let control = button(look::words(name, BODY, ACCENT).wrapping(Wrapping::None)).padding([2, 4]).on_press(Message::Press(Control::Project)).style(|_, status| button::Style {
+        background: (status == button::Status::Hovered).then_some(HOVER.into()),
+        border: Border { radius: ROUND.into(), ..Border::default() },
+        ..button::Style::default()
+    });
+    look::hint(ring(control, ROUND.into(), false, app.is_focused(Control::Project).then_some(ACCENT)), "Leave the project")
 }

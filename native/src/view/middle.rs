@@ -83,7 +83,9 @@ fn parts(app: &App, size: Size) -> Element<'_, Message> {
     } else {
         space().into()
     };
-    stack![container(grid).style(filled(LINE)), over].into()
+    // Another project has other parts.
+    let grid = Apart::new(app.middle.project().map(str::to_owned), container(grid).style(filled(LINE)));
+    stack![grid, over].into()
 }
 
 fn part<'a>(app: &'a App, pane: Pane, group: &'a Group, width: f32) -> Element<'a, Message> {

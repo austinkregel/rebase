@@ -4,8 +4,9 @@ use iced::widget::pane_grid::Direction;
 use iced::{Point, Size};
 
 use crate::connection::Change;
-use crate::files::{Named, Towards};
+use crate::files::{Named, Of, Towards};
 use crate::panes::TabId;
+use crate::projects::Does;
 
 /// What can be chosen in front of the window.
 #[derive(Debug, Clone, PartialEq)]
@@ -27,13 +28,17 @@ pub enum Action {
     Name(Named),
     /// Asks first.
     Delete(String),
-    Change { machine: String, change: Change, force: bool },
+    /// It was asked for in this tree.
+    Change { of: Of, machine: String, change: Change, force: bool },
     /// Opens a terminal, in a folder if one is named. Asks for the account if it isn't known.
     Terminal { machine: String, folder: Option<String>, user: Option<String> },
     Paste(TabId),
     SelectAll(TabId),
     Clear(TabId),
     Find(TabId),
+    Project(Does),
+    /// A folder is read once more.
+    ReadAgain(String),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -58,6 +63,10 @@ impl Item {
 
     pub fn starting(self) -> Item {
         Item { starts: true, ..self }
+    }
+
+    pub fn starting_if(self, starts: bool) -> Item {
+        Item { starts, ..self }
     }
 
     pub fn dangerous(self) -> Item {

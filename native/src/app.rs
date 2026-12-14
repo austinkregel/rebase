@@ -1,8 +1,12 @@
-//! What the window knows, and what each message changes. `view.rs` only draws it.
+//! What the window knows, and what each message changes. `view.rs` only draws it. What has to do
+//! with projects is in `app/projects.rs`.
+
+mod projects;
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
+use std::time::Instant;
 
 use iced::widget::operation::{self, AbsoluteOffset, RelativeOffset};
 use iced::{Point, Rectangle, Subscription, Task, clipboard, event};
@@ -13,17 +17,20 @@ use sunday_kit::unsaved::Teller;
 
 use crate::around::place_of;
 use crate::connection::{self, Answer, Change, Command, Event, Handle, NotChanged, State};
-use crate::files::{Kind, Named, Place, Towards, Tree};
+use crate::files::{Kind, Named, Of, Place, Towards, Tree};
 use crate::front::{self, Action, Front, Item, Menu, Question};
 use crate::input::{self, Key, Reach, Shortcut};
-use crate::layout::{Layout, Side};
+use crate::layout::{Layout, Part, Side};
 use crate::look;
 use crate::machines::Machines;
 use crate::middle::{self, Middle, Out};
 use crate::panes::{Pane, TabId};
 use crate::paths;
+use crate::projects::{Does, Projects};
 use crate::tabs::{Act, Notice};
 use crate::terminals::{self, Start};
+
+pub use projects::{Edit, Line};
 
 pub const SEARCH: &str = "search";
 pub const PATH: &str = "path";
@@ -35,6 +42,9 @@ pub const MACHINES: &str = "machines";
 pub const FIND: &str = "find";
 /// The field in a question.
 pub const ANSWER: &str = "answer";
+/// The fields for a project's name, and for a folder of it.
+pub const PROJECT: &str = "project";
+pub const FOLDER: &str = "folder";
 /// The height of a line in the tree.
 pub const ROW: f32 = 22.0;
 /// Rows drawn above and below what shows, so that scrolling never uncovers a gap.
@@ -49,6 +59,18 @@ pub enum Control {
     Fold(Side),
     Search,
     Machines,
+    /// What the column with the files is about.
+    Part(Part),
+    /// The fields and buttons for what is typed for a project.
+    ProjectName,
+    ProjectFolder,
+    SaveProject,
+    CancelProject,
+    NewProject,
+    RenameProject,
+    /// Out of the project that is open: beside its name, and in the line at the bottom.
+    LeaveProject,
+    Project,
     Up,
     NewFile,
     NewFolder,
@@ -68,6 +90,27 @@ pub enum Control {
     Find,
     /// The field in a question that is in front of the window.
     Answer,
+}
+
+impl Control {
+    /// The widget that is typed into, if it is one.
+    fn field(self) -> Option<&'static str> {
+        Some(match self {
+            Control::Search => SEARCH,
+            Control::Path => PATH,
+            Control::Name => NAME,
+            Control::Find => FIND,
+            Control::Answer => ANSWER,
+            Control::ProjectName => PROJECT,
+            Control::ProjectFolder => FOLDER,
+            _ => return None,
+        })
+    }
+
+    /// Whether what is in the field is there to be replaced.
+    fn is_selected_at_first(self) -> bool {
+        !matches!(self, Control::Search | Control::Path)
+    }
 }
 
 /// Where F6 goes.
@@ -92,10 +135,19 @@ pub enum Message {
     /// A button.
     Press(Control),
     Machine(String),
-    /// A line of the tree.
-    Entry(String),
+    /// A line of a tree.
+    Entry(Of, String),
     /// What can be done with it, or beside all lines. The place is where the pointer is.
-    TreeMenu(Option<String>, Point),
+    TreeMenu(Option<(Of, String)>, Point),
+    /// A project in the list, by its id. Twice opens it.
+    Project(String),
+    /// Shows its folders there, or no longer.
+    Unfold(String),
+    ProjectMenu(String, Point),
+    /// What is typed for one: its name, or a folder. Enter takes it.
+    ProjectName(String),
+    ProjectFolder(String),
+    ProjectTyped,
     /// The same for the keyboard. The place is the tree's.
     KeyMenu(Rectangle),
     Naming(String),
@@ -133,8 +185,13 @@ pub struct App {
     pub machines: Machines,
     /// The machines that answer now.
     there: BTreeSet<String>,
-    /// For each machine that was looked at.
-    trees: BTreeMap<String, Tree>,
+    /// For each machine that was looked at, and for each project.
+    trees: BTreeMap<Of, Tree>,
+    pub projects: Projects,
+    /// What is typed for a project.
+    pub edit: Option<Edit>,
+    /// The project that was pressed last, and when.
+    pressed: Option<(String, Instant)>,
     pub layout: Layout,
     pub middle: Middle,
     /// What machines were asked to change and haven't answered, and how many there have been.
@@ -162,6 +219,7 @@ pub struct App {
 }
 
 struct Asked {
+    of: Of,
     machine: String,
     change: Change,
     force: bool,
@@ -170,7 +228,20 @@ struct Asked {
 impl App {
     pub fn new(access: Access, teller: Option<Teller>, scale: f32) -> App {
         let (mut layout, problem) = Layout::load(&access.state_directory);
-        let middle = Middle::load(std::mem::take(&mut layout.tabs));
+        let (projects, no_projects) = Projects::load(&access.state_directory);
+        let is_there = |id: &String| projects.get(id).is_some();
+        layout.chosen.take_if(|id| !is_there(id));
+        if !layout.project.as_ref().is_some_and(is_there) {
+            layout.open_project(None);
+            if layout.part == Part::Project {
+                layout.part = Part::Projects;
+            }
+        }
+        let mut tabs = vec![(None, std::mem::take(&mut layout.tabs))];
+        for id in projects.all().iter().map(|it| &it.id) {
+            tabs.extend(layout.work.get_mut(id).map(|work| (Some(id.clone()), std::mem::take(&mut work.tabs))));
+        }
+        let middle = Middle::load(tabs, layout.project.clone());
         let mut app = App {
             teller,
             scale,
@@ -180,6 +251,9 @@ impl App {
             machines: Machines::default(),
             there: BTreeSet::new(),
             trees: BTreeMap::new(),
+            projects,
+            edit: None,
+            pressed: None,
             layout,
             middle,
             changes: BTreeMap::new(),
@@ -195,10 +269,14 @@ impl App {
             at: None,
             top: 0.0,
             height: Cell::new(0.0),
-            problem,
+            problem: no_projects.or(problem),
         };
         for (machine, place) in &app.layout.places {
-            app.trees.insert(machine.clone(), Tree::new(place.clone()));
+            app.trees.insert(Of::Machine(machine.clone()), Tree::new(place.clone()));
+        }
+        for project in app.projects.all() {
+            let open = app.layout.work.get(&project.id).map(|work| work.open.clone()).unwrap_or_default();
+            app.trees.insert(Of::Project(project.id.clone()), Tree::with(project.folders.clone(), open));
         }
         app
     }
@@ -211,12 +289,14 @@ impl App {
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
-        let naming = |app: &App| app.tree().and_then(Tree::naming).map(|naming| naming.named.clone());
+        // What is typed, for what.
+        let naming = |app: &App| (app.tree().and_then(Tree::naming).map(|naming| naming.named.clone()), app.edit.as_ref().map(Edit::of));
         let mut keyboard = self.keyboard();
         let named = naming(self);
-        let mut row = self.tree().and_then(Tree::row_in_view);
+        let shown = self.showing();
+        let mut line = self.line_in_view();
         let mut task = Task::none();
-        if matches!(message, Message::Press(_) | Message::Machine(_) | Message::Entry(_)) {
+        if matches!(message, Message::Press(_) | Message::Machine(_) | Message::Entry(..) | Message::Project(_)) {
             // It has been there to read long enough.
             self.problem = None;
         }
@@ -256,25 +336,49 @@ impl App {
                 self.focus = Some(Control::Machines);
                 self.choose(&id);
             }
-            Message::Entry(path) => {
+            Message::Entry(of, path) => {
                 self.focus = Some(Control::Tree);
+                self.choose_tree(&of);
                 self.open(&path);
                 // It is where the pointer is, so there is nothing to scroll to.
-                row = self.tree().and_then(Tree::row_in_view);
+                line = self.line_in_view();
             }
-            Message::TreeMenu(path, at) => {
+            Message::TreeMenu(at_line, at) => {
                 self.focus = Some(Control::Tree);
-                if let Some(path) = &path {
+                if let Some((of, path)) = &at_line {
+                    self.choose_tree(of);
                     self.change_tree(|tree| tree.select(path));
-                    row = self.tree().and_then(Tree::row_in_view);
+                    line = self.line_in_view();
                 }
-                self.front = self.tree_menu(path.as_deref()).map(|items| Front::Menu(Menu::new(at, items)));
+                let items = match &at_line {
+                    None if self.layout.part == Part::Projects => Some(self.projects_menu()),
+                    path => self.tree_menu(path.as_ref().map(|(_, path)| path.as_str())),
+                };
+                self.front = items.map(|items| Front::Menu(Menu::new(at, items)));
             }
+            Message::Project(id) => {
+                self.press_project(id);
+                line = self.line_in_view();
+            }
+            Message::Unfold(id) => {
+                self.focus = Some(Control::Tree);
+                self.unfold(&id, !self.is_unfolded(&id));
+                line = self.line_in_view();
+            }
+            Message::ProjectMenu(id, at) => {
+                self.focus = Some(Control::Tree);
+                self.choose_project(&id);
+                line = self.line_in_view();
+                self.front = self.project_menu(&id).map(|items| Front::Menu(Menu::new(at, items)));
+            }
+            Message::ProjectName(name) => self.typed_for_project(Control::ProjectName, name),
+            Message::ProjectFolder(folder) => self.typed_for_project(Control::ProjectFolder, folder),
+            Message::ProjectTyped => self.take_edit(),
             Message::KeyMenu(tree) => self.key_menu(tree),
             Message::Naming(name) => self.change_tree(|tree| tree.typed(name)),
             Message::Named => {
-                if let Some(machine) = self.layout.machine.clone() {
-                    self.named(machine);
+                if let Some(of) = self.of() {
+                    self.named(of);
                 }
             }
             Message::Searched(letters) => self.search = letters,
@@ -303,24 +407,27 @@ impl App {
                 }
             }
             Message::Scrolled(top) => {
+                let field = self.keyboard().and_then(Control::field);
                 let is_drawn = |app: &App| {
-                    let tree = app.tree()?;
-                    Some(app.drawn(tree.rows().len(), app.height.get()).contains(&tree.row_in_view()?))
+                    let lines = app.lines();
+                    let at = lines.iter().position(|line| app.is_field(line))?;
+                    Some(app.drawn(&lines, app.height.get()).contains(&at))
                 };
                 let was_drawn = is_drawn(self);
                 self.top = top;
-                if self.keyboard() == Some(Control::Name) && was_drawn == Some(false) && is_drawn(self) == Some(true) {
+                if let (Some(field), Some(false), Some(true)) = (field, was_drawn, is_drawn(self)) {
                     // A field that isn't drawn forgets that it had the keyboard.
-                    task = operation::focus(NAME);
+                    task = operation::focus(field);
                 }
             }
             Message::Clicked => {
                 self.by_key = false;
-                let ask = |field, control| operation::is_focused(field).map(move |yes| Message::InField(control, yes));
+                let fields = [Control::Search, Control::Path, Control::Name, Control::Find, Control::ProjectName, Control::ProjectFolder];
+                let ask = |control: Control| operation::is_focused(control.field().expect("it is a field")).map(move |yes| Message::InField(control, yes));
                 task = match self.keyboard() {
                     // A question keeps the keyboard in its field.
                     Some(Control::Answer) => operation::focus(ANSWER),
-                    _ => Task::batch([ask(SEARCH, Control::Search), ask(PATH, Control::Path), ask(NAME, Control::Name), ask(FIND, Control::Find)]),
+                    _ => Task::batch(fields.map(ask)),
                 };
             }
             Message::Released => task = self.middle.update(middle::Message::LetGo).map(Message::Middle),
@@ -337,20 +444,37 @@ impl App {
         if let Some(teller) = &mut self.teller {
             teller.tell(self.middle.unsaved().map(|tab| tab.name().to_owned()).collect());
         }
-        let now = self.tree().and_then(Tree::row_in_view);
-        let scroll = if now != row { self.scroll_to(now) } else { Task::none() };
+        let mut scroll = Task::none();
+        if self.showing() != shown {
+            self.top = 0.0;
+            self.typed = None;
+            (line, scroll) = (None, operation::scroll_to(TREE, AbsoluteOffset { x: 0.0, y: 0.0 }));
+        }
+        let now = self.line_in_view();
+        if now != line {
+            scroll = scroll.chain(self.scroll_to(now));
+        }
         let fields = match self.keyboard() {
-            now if now == keyboard && (now != Some(Control::Name) || naming(self) == named) => Task::none(),
-            // Also in a list that is drawn for the first time with it.
-            Some(Control::Name) => Task::batch([operation::focus(NAME), operation::select_all(NAME)]),
-            Some(Control::Search) => operation::focus(SEARCH),
-            Some(Control::Path) => operation::focus(PATH),
-            Some(Control::Find) => Task::batch([operation::focus(FIND), operation::select_all(FIND)]),
-            Some(Control::Answer) => Task::batch([operation::focus(ANSWER), operation::select_all(ANSWER)]),
-            // Focusing what isn't a widget takes the keyboard away from the fields.
-            _ => operation::focus("nothing"),
+            now if now == keyboard && naming(self) == named => Task::none(),
+            now => match now.and_then(|it| Some((it, it.field()?))) {
+                // Also in a list that is drawn for the first time with it.
+                Some((control, field)) if control.is_selected_at_first() => Task::batch([operation::focus(field), operation::select_all(field)]),
+                Some((_, field)) => operation::focus(field),
+                // Focusing what isn't a widget takes the keyboard away from the fields.
+                None => operation::focus("nothing"),
+            },
         };
         Task::batch([task, settled, scroll, fields])
+    }
+
+    /// What is in the column with the files. Another thing begins at its top.
+    fn showing(&self) -> (Part, Option<String>) {
+        let of = match self.layout.part {
+            Part::Files => &self.layout.machine,
+            Part::Projects => &None,
+            Part::Project => &self.layout.project,
+        };
+        (self.layout.part, of.clone())
     }
 
     /// What has the keyboard. Nothing in the window does while something is in front of it.
@@ -391,6 +515,7 @@ impl App {
         if self.focus == Some(Control::Name) && self.tree().and_then(Tree::naming).is_none() {
             self.focus = Some(Control::Tree);
         }
+        self.settle_edit();
         if self.focus == Some(Control::Act) && self.offer().is_none() {
             self.focus = Some(Control::Text);
         }
@@ -490,19 +615,20 @@ impl App {
     /// Outside its field, a path that was begun is given up, and the field shows where the tree
     /// is. A name that was typed is what it should be called, unless that didn't work before.
     fn leave(&mut self) {
-        let typing = self.machine().filter(|_| self.focus == Some(Control::Name)).map(str::to_owned);
-        let left = self.trees.iter().filter(|(machine, tree)| Some(*machine) != typing.as_ref() && tree.naming().is_some_and(|naming| !naming.is_asked));
-        for machine in left.map(|(machine, _)| machine.clone()).collect::<Vec<_>>() {
-            let naming = |app: &App| app.trees[&machine].naming().and_then(|naming| naming.problem.clone());
+        let typing = self.of().filter(|_| self.focus == Some(Control::Name));
+        let left = self.trees.iter().filter(|(of, tree)| Some(*of) != typing.as_ref() && tree.naming().is_some_and(|naming| !naming.is_asked));
+        for of in left.map(|(of, _)| of.clone()).collect::<Vec<_>>() {
+            let naming = |app: &App| app.trees[&of].naming().and_then(|naming| naming.problem.clone());
             if naming(self).is_none() {
-                self.named(machine.clone());
+                self.named(of.clone());
                 self.problem = naming(self).or(self.problem.take());
             }
-            let tree = self.trees.get_mut(&machine).expect("it is there");
+            let tree = self.trees.get_mut(&of).expect("it is there");
             if tree.naming().is_some_and(|naming| !naming.is_asked) {
                 tree.stop_naming();
             }
         }
+        self.leave_edit();
         if self.focus != Some(Control::Path) {
             if self.is_no_path() {
                 self.problem = None;
@@ -529,10 +655,9 @@ impl App {
                 self.machines.set(machines);
                 let there: BTreeSet<String> = self.machines.found("").iter().filter(|it| it.connected).map(|it| it.id().to_owned()).collect();
                 let back: BTreeSet<String> = there.difference(&self.there).cloned().collect();
-                for (_, tree) in self.trees.iter_mut().filter(|(machine, _)| back.contains(*machine)) {
-                    // Whatever happened to the files while it was away isn't known.
-                    tree.read_again();
-                }
+                self.find_moved_projects();
+                // Whatever happened to the files while it was away isn't known.
+                back.iter().for_each(|machine| self.trees_on(machine).for_each(Tree::read_again));
                 self.middle.are_back(&back);
                 self.there = there;
             }
@@ -541,9 +666,8 @@ impl App {
             // What is known stays on the screen, and it is read again when the machine is back.
             Event::Answer(Answer::Listed { machine, answer: Err(_), .. }) if !self.there.contains(&machine) => {}
             Event::Answer(Answer::Listed { machine, path, answer }) => {
-                if let Some(tree) = self.trees.get_mut(&machine) {
-                    tree.received(&path, answer);
-                }
+                // It can be in several.
+                self.trees_on(&machine).for_each(|tree| tree.received(&path, answer.clone()));
             }
             Event::Answer(Answer::Changed { id, answer }) => {
                 let asked = self.changes.remove(&id).expect("a change is answered once");
@@ -554,24 +678,57 @@ impl App {
         self.ask();
     }
 
-    /// Asks for what the tree has to show and isn't there.
+    /// Asks for what the trees have to show and isn't there.
     fn ask(&mut self) {
-        let (Some(handle), Some(machine)) = (&self.handle, &self.layout.machine) else { return };
-        if !self.there.contains(machine) {
-            return;
-        }
-        for path in self.trees.get_mut(machine).map(Tree::wanted).unwrap_or_default() {
-            handle.send(Command::List { machine: machine.clone(), path });
+        let Some(handle) = &self.handle else { return };
+        for of in self.shown_trees() {
+            let Some(machine) = self.machine_of(&of).filter(|it| self.there.contains(*it)).map(str::to_owned) else { continue };
+            for path in self.trees.get_mut(&of).map(Tree::wanted).unwrap_or_default() {
+                handle.send(Command::List { machine: machine.clone(), path });
+            }
         }
     }
 
-    /// The machine whose files are shown.
+    /// The tree that the keyboard and the menus are about.
+    pub fn of(&self) -> Option<Of> {
+        match self.layout.part {
+            Part::Files => self.layout.machine.clone().map(Of::Machine),
+            Part::Projects => self.layout.chosen.clone().map(Of::Project),
+            Part::Project => self.layout.project.clone().map(Of::Project),
+        }
+    }
+
+    pub fn machine_of<'a>(&'a self, of: &'a Of) -> Option<&'a str> {
+        match of {
+            Of::Machine(id) => Some(id),
+            Of::Project(id) => self.projects.get(id).map(|it| it.machine.as_str()),
+        }
+    }
+
+    /// Every tree with files of this machine.
+    fn trees_on(&mut self, machine: &str) -> impl Iterator<Item = &mut Tree> {
+        let projects = &self.projects;
+        self.trees.iter_mut().filter_map(move |(of, tree)| {
+            let is_it = match of {
+                Of::Machine(id) => id == machine,
+                Of::Project(id) => projects.get(id).is_some_and(|it| it.machine == machine),
+            };
+            is_it.then_some(tree)
+        })
+    }
+
+    /// The machine that was chosen, or that of the project that the column shows.
     pub fn machine(&self) -> Option<&str> {
-        self.layout.machine.as_deref()
+        let project = match self.layout.part {
+            Part::Files => None,
+            Part::Projects => self.layout.chosen.as_ref(),
+            Part::Project => self.layout.project.as_ref(),
+        };
+        project.and_then(|id| self.projects.get(id)).map(|it| it.machine.as_str()).or(self.layout.machine.as_deref())
     }
 
     pub fn tree(&self) -> Option<&Tree> {
-        self.trees.get(self.machine()?)
+        self.trees.get(&self.of()?)
     }
 
     /// Whether its files can be read now.
@@ -600,25 +757,31 @@ impl App {
         self.at.as_deref().filter(is_shown).or(self.machine().filter(is_shown)).or(found.first().map(|machine| machine.id()))
     }
 
+    /// Shows the files of a machine.
     fn choose(&mut self, id: &str) {
-        let Some(machine) = self.machines.get(id) else { return };
-        let start = paths::start(&machine.platform);
-        self.trees.entry(id.to_owned()).or_insert_with(|| Tree::new(Place { root: start.to_owned(), ..Place::default() }));
-        self.at = Some(id.to_owned());
-        if self.machine() != Some(id) {
-            self.layout.machine = Some(id.to_owned());
-            self.typed = None;
-            self.top = 0.0;
+        if !self.choose_machine(id) {
+            return;
         }
+        self.at = Some(id.to_owned());
+        self.layout.part = Part::Files;
         self.ask();
         self.save();
     }
 
+    /// The machine for whatever comes next, if it is one of the account.
+    fn choose_machine(&mut self, id: &str) -> bool {
+        let Some(machine) = self.machines.get(id) else { return false };
+        let start = paths::start(&machine.platform);
+        self.trees.entry(Of::Machine(id.to_owned())).or_insert_with(|| Tree::new(Place { root: start.to_owned(), ..Place::default() }));
+        self.layout.machine = Some(id.to_owned());
+        true
+    }
+
     fn change_tree(&mut self, change: impl FnOnce(&mut Tree)) {
-        let Some(tree) = self.layout.machine.as_ref().and_then(|machine| self.trees.get_mut(machine)) else { return };
-        let before = tree.place.clone();
+        let Some(tree) = self.of().and_then(|of| self.trees.get_mut(&of)) else { return };
+        let before = (tree.root().map(str::to_owned), tree.open.clone());
         change(tree);
-        let is_other = tree.place != before;
+        let is_other = (tree.root(), &tree.open) != (before.0.as_deref(), &before.1);
         self.ask();
         if is_other {
             self.save();
@@ -629,8 +792,8 @@ impl App {
     fn open(&mut self, path: &str) {
         self.change_tree(|tree| tree.press(path));
         let is_file = self.tree().and_then(Tree::selected).is_some_and(|(_, entry)| entry.kind == Kind::File);
-        if let Some(machine) = self.layout.machine.as_ref().filter(|_| is_file) {
-            self.middle.open(machine, path);
+        if let Some(machine) = self.machine().filter(|_| is_file).map(str::to_owned) {
+            self.middle.open(&machine, path);
         }
     }
 
@@ -648,31 +811,51 @@ impl App {
             Item::new("Open in Terminal", action).off_if(is_off || !terminals::can_go_to(folder))
         };
         let Some(path) = path else {
-            let mut items = new(&tree.place.root).to_vec();
-            items.push(terminal(&tree.place.root));
+            let root = tree.root()?;
+            let mut items = new(root).to_vec();
+            items.push(terminal(root));
+            items.extend(self.folder_menu(machine, root));
             return Some(items);
         };
-        let mut items = match tree.entry(path)?.kind {
+        if let (None, Some(Of::Project(id))) = (tree.entry(path), self.of()) {
+            let does = Does::Remove { id, folder: path.to_owned() };
+            let mut items = new(path).to_vec();
+            items.push(terminal(path));
+            items.push(Item::new("Read Again", Action::ReadAgain(path.to_owned())).off_if(is_off));
+            items.push(Item::new("Remove from Project", Action::Project(does)).starting().dangerous());
+            return Some(items);
+        }
+        let kind = tree.entry(path)?.kind;
+        let is_folder = kind == Kind::Dir;
+        let mut items = match kind {
             Kind::Dir => {
                 let mut items = new(path).to_vec();
                 items.push(terminal(path));
+                items.extend(self.folder_menu(machine, path));
                 items
             }
             Kind::File => vec![Item::new("Open", Action::Open(path.to_owned()))],
         };
-        items.push(Item::new("Rename", Action::Name(Named::Rename { path: path.to_owned() })).off_if(is_off));
+        items.push(Item::new("Rename", Action::Name(Named::Rename { path: path.to_owned() })).off_if(is_off).starting_if(is_folder));
         items.push(Item::new("Delete", Action::Delete(path.to_owned())).off_if(is_off).starting().dangerous());
         Some(items)
     }
 
     /// Shows the menu below what the keyboard is on.
     fn key_menu(&mut self, place: Rectangle) {
-        let Some(tree) = self.tree().filter(|_| self.focus == Some(Control::Tree)) else { return };
-        let path = tree.selected().map(|(path, _)| path.to_owned());
-        let below = tree.selected_row().map_or(0.0, |row| (row + 1) as f32 * ROW - self.top).clamp(0.0, place.height);
+        if self.focus != Some(Control::Tree) {
+            return;
+        }
+        let lines = self.lines();
+        let below = lines.iter().position(|line| line.is_selected()).map_or(0.0, |at| height(&lines[..=at]) - self.top).clamp(0.0, place.height);
         const IN: f32 = 24.0;
         let at = Point::new(place.x + IN, place.y + below);
-        self.front = self.tree_menu(path.as_deref()).map(|items| {
+        let items = match self.chosen_row() {
+            Some(id) => self.project_menu(&id),
+            None if self.layout.part == Part::Projects && self.tree().is_none() => Some(self.projects_menu()),
+            None => self.tree_menu(self.tree().and_then(Tree::selected_path)),
+        };
+        self.front = items.map(|items| {
             let mut front = Front::Menu(Menu::new(at, items));
             front.step(Towards::First);
             front
@@ -687,20 +870,20 @@ impl App {
     }
 
     /// Asks the machine for what the name that was typed is for.
-    fn named(&mut self, machine: String) {
-        if let Some(change) = self.trees.get_mut(&machine).and_then(Tree::named) {
-            self.change(machine, change, false);
+    fn named(&mut self, of: Of) {
+        if let (Some(change), Some(machine)) = (self.trees.get_mut(&of).and_then(Tree::named), self.machine_of(&of).map(str::to_owned)) {
+            self.change(of, machine, change, false);
         }
     }
 
-    fn change(&mut self, machine: String, change: Change, force: bool) {
-        if let Some(tree) = self.trees.get_mut(&machine) {
+    fn change(&mut self, of: Of, machine: String, change: Change, force: bool) {
+        if let Some(tree) = self.trees.get_mut(&of) {
             tree.is_asked_again(&change);
         }
         self.asked += 1;
         let command = Command::Change { id: self.asked, machine: machine.clone(), change: change.clone(), force };
         self.handle.as_ref().expect("there was a connection, or there would be no files to change").send(command);
-        self.changes.insert(self.asked, Asked { machine, change, force });
+        self.changes.insert(self.asked, Asked { of, machine, change, force });
     }
 
     /// Whether a machine was asked to change files and hasn't answered.
@@ -709,22 +892,32 @@ impl App {
     }
 
     /// Takes what came of a change.
-    fn changed(&mut self, Asked { machine, change, force }: Asked, answer: Result<(), NotChanged>) {
-        let is_shown = self.machine() == Some(&machine);
-        let tree = self.trees.get_mut(&machine).expect("its files were shown");
-        let is_named = tree.is_naming(&change);
+    fn changed(&mut self, Asked { of, machine, change, force }: Asked, answer: Result<(), NotChanged>) {
+        // The project whose tree it was can be deleted meanwhile.
+        let is_named = self.trees.get(&of).is_some_and(|tree| tree.is_naming(&change));
         // Whoever has gone on to something else isn't called back.
-        let is_waiting = is_named && is_shown && self.focus == Some(Control::Name);
+        let is_waiting = is_named && self.of().as_ref() == Some(&of) && self.focus == Some(Control::Name);
+        let stop_naming = |app: &mut App| {
+            if let Some(tree) = app.trees.get_mut(&of).filter(|_| is_named) {
+                tree.stop_naming();
+            }
+        };
         match answer {
             Ok(()) => {
-                tree.changed(&change);
-                if is_named {
-                    tree.stop_naming();
-                }
+                self.trees_on(&machine).for_each(|tree| tree.changed(&change));
+                stop_naming(self);
                 match &change {
-                    Change::NewFile { path } | Change::NewFolder { path } if is_waiting => tree.select(path),
-                    Change::NewFile { .. } | Change::NewFolder { .. } => {}
-                    Change::Rename { from, to } => self.middle.renamed(&machine, from, to),
+                    Change::NewFile { path } | Change::NewFolder { path } => {
+                        if let Some(tree) = self.trees.get_mut(&of).filter(|_| is_waiting) {
+                            tree.select(path);
+                        }
+                    }
+                    Change::Rename { from, to } => {
+                        self.middle.renamed(&machine, from, to);
+                        if self.projects.renamed(&machine, from, to) {
+                            self.save_projects();
+                        }
+                    }
                     Change::Delete { path } => self.middle.deleted(&machine, path),
                 }
                 if let (Change::NewFile { path }, true) = (&change, is_waiting) {
@@ -733,8 +926,10 @@ impl App {
                 self.save();
             }
             Err(NotChanged::Protected) if !force && self.front.is_none() => {
-                tree.not_named("This place is protected".into());
-                self.front = Some(Front::Question(self.ask_again(machine, change)));
+                if let Some(tree) = self.trees.get_mut(&of) {
+                    tree.not_named("This place is protected".into());
+                }
+                self.front = Some(Front::Question(self.ask_again(of, machine, change)));
             }
             Err(why) => {
                 let why = match why {
@@ -742,14 +937,12 @@ impl App {
                     NotChanged::Failed(why) => bare(&why, change.path()).to_owned(),
                 };
                 // A part of it can have been done.
-                tree.read_around(change.path());
+                self.trees_on(&machine).for_each(|tree| tree.read_around(change.path()));
                 if is_waiting {
-                    tree.not_named(why);
+                    self.trees.get_mut(&of).expect("the name is in it").not_named(why);
                     return;
                 }
-                if is_named {
-                    tree.stop_naming();
-                }
+                stop_naming(self);
                 let does = match &change {
                     Change::NewFile { .. } | Change::NewFolder { .. } => "make",
                     Change::Rename { .. } => "rename",
@@ -761,7 +954,7 @@ impl App {
     }
 
     /// A machine wants to be asked twice about some places.
-    fn ask_again(&self, machine: String, change: Change) -> Question {
+    fn ask_again(&self, of: Of, machine: String, change: Change) -> Question {
         let (does, again) = match &change {
             Change::NewFile { .. } => ("make this file", "Make it anyway"),
             Change::NewFolder { .. } => ("make this folder", "Make it anyway"),
@@ -770,11 +963,11 @@ impl App {
         };
         let name = self.machines.get(&machine).map_or("the machine", |machine| machine.name());
         let says = format!("The system needs the folder of {}, so a mistake there can break {name}.\n\nDo you want to {does} all the same?", change.path());
-        Question::dangerous("This place is protected".into(), says, again, Action::Change { machine, change, force: true })
+        Question::dangerous("This place is protected".into(), says, again, Action::Change { of, machine, change, force: true })
     }
 
     fn ask_to_delete(&mut self, path: String) {
-        let (Some(machine), Some(entry)) = (self.machine(), self.tree().and_then(|tree| tree.entry(&path))) else { return };
+        let (Some(of), Some(machine), Some(entry)) = (self.of(), self.machine(), self.tree().and_then(|tree| tree.entry(&path))) else { return };
         let (what, more) = match entry.kind {
             _ if entry.is_link => ("link", "\nWhat it leads to stays."),
             Kind::Dir => ("folder", "\nThis removes the folder and everything in it."),
@@ -787,13 +980,21 @@ impl App {
             count => format!("\n\n{count} files in it have changes that you haven't saved. They are lost, too."),
         };
         let says = format!("Delete \"{}\"?{more}{unsaved}", entry.name);
-        let action = Action::Change { machine: machine.to_owned(), change: Change::Delete { path }, force: false };
+        let action = Action::Change { of, machine: machine.to_owned(), change: Change::Delete { path }, force: false };
         self.front = Some(Front::Question(Question::dangerous(format!("Delete {what}"), says, "Delete", action)));
     }
 
     fn save(&mut self) {
-        self.layout.tabs = self.middle.save();
-        self.layout.places = self.trees.iter().map(|(machine, tree)| (machine.clone(), tree.place.clone())).collect();
+        self.layout.tabs = self.middle.save(&None);
+        for (of, tree) in &self.trees {
+            match of {
+                Of::Machine(id) => drop(self.layout.places.insert(id.clone(), tree.place().expect("a machine's tree has one folder"))),
+                Of::Project(id) => {
+                    let work = self.layout.work.entry(id.clone()).or_default();
+                    (work.open, work.tabs) = (tree.open.clone(), self.middle.save(&Some(id.clone())));
+                }
+            }
+        }
         if let Err(why) = self.layout.save(&self.access.state_directory) {
             log::error!("{why}");
             self.problem = Some(why);
@@ -832,14 +1033,21 @@ impl App {
             controls.push(Control::Machines);
         }
         controls.push(Control::Fold(Side::Files));
-        if let Some(tree) = self.tree().filter(|_| self.layout.is_open(Side::Files)) {
-            if paths::parent(&tree.place.root).is_some() {
-                controls.push(Control::Up);
+        if self.layout.is_open(Side::Files) {
+            controls.extend(self.parts().map(Control::Part));
+            match (self.layout.part, self.tree()) {
+                (Part::Files, Some(tree)) => {
+                    if tree.root().and_then(paths::parent).is_some() {
+                        controls.push(Control::Up);
+                    }
+                    if self.is_there() {
+                        controls.extend([Control::NewFile, Control::NewFolder]);
+                    }
+                    controls.extend([Control::Refresh, Control::Path, Control::Tree]);
+                }
+                (Part::Files, None) => {}
+                (Part::Projects | Part::Project, _) => controls.extend(self.project_controls()),
             }
-            if self.is_there() {
-                controls.extend([Control::NewFile, Control::NewFolder]);
-            }
-            controls.extend([Control::Refresh, Control::Path, Control::Tree]);
         }
         if self.state == State::SignedOut {
             controls.push(Control::SignIn);
@@ -857,6 +1065,9 @@ impl App {
         controls.push(Control::Fold(Side::Tools));
         if self.is_there() {
             controls.push(Control::NewTerminal);
+        }
+        if self.layout.project.is_some() {
+            controls.push(Control::Project);
         }
         controls.push(Control::Home);
         controls
@@ -885,7 +1096,11 @@ impl App {
             Key::Tab { back } => {
                 let controls = self.controls();
                 let count = controls.len();
-                let from = if self.focus == Some(Control::Name) { Some(Control::Tree) } else { self.focus };
+                let from = match self.focus {
+                    Some(Control::Name) => Some(Control::Tree),
+                    Some(control) if self.is_in_list(control) => Some(Control::Tree),
+                    focus => focus,
+                };
                 let at = from.and_then(|from| controls.iter().position(|it| *it == from));
                 let next = match (at, back) {
                     (Some(at), false) => (at + 1) % count,
@@ -900,7 +1115,9 @@ impl App {
             Key::Enter => match (self.focus, self.machine_at().map(str::to_owned)) {
                 (Some(Control::Machines), Some(id)) => self.choose(&id),
                 (Some(Control::Tree), _) => {
-                    if let Some(path) = self.tree().and_then(Tree::selected).map(|(path, _)| path.to_owned()) {
+                    if let Some(id) = self.chosen_row() {
+                        self.open_project(&id);
+                    } else if let Some(path) = self.tree().and_then(Tree::selected_path).map(str::to_owned) {
                         self.open(&path);
                     }
                 }
@@ -908,6 +1125,7 @@ impl App {
                 (None, _) => {}
             },
             Key::Towards(towards) => match self.focus {
+                Some(Control::Tree) if self.layout.part == Part::Projects => self.step_projects(towards),
                 Some(Control::Tree) => self.change_tree(|tree| tree.step(towards)),
                 Some(Control::Machines) => return self.step_machines(towards),
                 // From the field into what it found.
@@ -922,10 +1140,15 @@ impl App {
                 Some(Control::Search) => self.search.clear(),
                 Some(Control::Path) => self.typed = None,
                 Some(Control::Name) => self.change_tree(Tree::stop_naming),
+                Some(Control::ProjectName | Control::ProjectFolder | Control::SaveProject | Control::CancelProject) => self.drop_edit(),
                 _ => {}
             },
             Key::Menu | Key::Rename | Key::Delete if self.focus != Some(Control::Tree) => {}
             Key::Menu => return place_of(TREE).map(Message::KeyMenu),
+            Key::Rename | Key::Delete if self.chosen_row().is_some() => {
+                let id = self.chosen_row().expect("there was one just now");
+                return self.act(Action::Project(if key == Key::Rename { Does::Rename(id) } else { Does::Delete(id) }));
+            }
             Key::Rename | Key::Delete => {
                 let Some((path, _)) = self.tree().filter(|_| self.is_there()).and_then(Tree::selected) else { return Task::none() };
                 let path = path.to_owned();
@@ -965,15 +1188,18 @@ impl App {
     }
 
     /// Opens one on the machine of the terminal that has the keyboard, or else on the one whose
-    /// files are shown.
+    /// files are shown. On the machine of the project that is open it starts in its folder.
     fn new_terminal(&mut self) {
-        if let Some((_, it)) = self.middle.shown_terminal().filter(|_| self.is_in_terminal()) {
-            let (machine, user) = (it.machine.clone(), it.user.clone());
-            self.open_terminal(machine, None, Some(user));
-        } else if let Some(machine) = self.machine().map(str::to_owned) {
-            let user = self.account(&machine);
-            self.open_terminal(machine, None, user);
-        }
+        let (machine, user) = if let Some((_, it)) = self.middle.shown_terminal().filter(|_| self.is_in_terminal()) {
+            (it.machine.clone(), Some(it.user.clone()))
+        } else if let Some(machine) = self.machine() {
+            (machine.to_owned(), self.account(machine))
+        } else {
+            return;
+        };
+        let folder = self.open_one().filter(|it| it.machine == machine).and_then(|it| it.folders.first());
+        let folder = folder.filter(|it| terminals::can_go_to(it)).cloned();
+        self.open_terminal(machine, folder, user);
     }
 
     /// The column that a control is in.
@@ -981,8 +1207,10 @@ impl App {
         match control {
             Control::Search | Control::Machines => Some(Side::Machines),
             Control::Up | Control::NewFile | Control::NewFolder | Control::Refresh | Control::Path | Control::Tree | Control::Name => Some(Side::Files),
+            Control::Part(_) | Control::ProjectName | Control::ProjectFolder | Control::SaveProject | Control::CancelProject => Some(Side::Files),
+            Control::NewProject | Control::RenameProject | Control::LeaveProject => Some(Side::Files),
             Control::Fold(side) => Some(side),
-            Control::Home | Control::SignIn | Control::Text | Control::Act | Control::NewTerminal | Control::Find | Control::Answer => None,
+            Control::Project | Control::Home | Control::SignIn | Control::Text | Control::Act | Control::NewTerminal | Control::Find | Control::Answer => None,
         }
     }
 
@@ -999,7 +1227,7 @@ impl App {
         if self.machine_at().is_some() {
             regions.push(Region::Machines);
         }
-        if self.tree().is_some() && self.layout.is_open(Side::Files) {
+        if (self.tree().is_some() || !self.lines().is_empty()) && self.layout.is_open(Side::Files) {
             regions.push(Region::Files);
         }
         if !self.middle.panes.is_empty() {
@@ -1032,7 +1260,12 @@ impl App {
 
     fn enter_tree(&mut self) {
         self.focus = Some(Control::Tree);
-        if self.tree().is_some_and(|tree| tree.selected_row().is_none()) {
+        if self.lines().iter().any(Line::is_selected) {
+            return;
+        }
+        if self.layout.part == Part::Projects {
+            self.step_projects(Towards::First);
+        } else {
             // So that there is something to show the keyboard on.
             self.change_tree(|tree| tree.step(Towards::First));
         }
@@ -1040,13 +1273,18 @@ impl App {
 
     /// Does what was chosen in front of the window.
     fn act(&mut self, action: Action) -> Task<Message> {
-        self.front = None;
+        let before = self.front.take();
         match action {
             Action::Copy(text) => return clipboard::write(text),
             Action::Open(path) => self.open(&path),
             Action::Name(named) => self.name(named),
             Action::Delete(path) => self.ask_to_delete(path),
-            Action::Change { machine, change, force } => self.change(machine, change, force),
+            Action::Change { of, machine, change, force } => self.change(of, machine, change, force),
+            Action::Project(does) => {
+                let at = if let Some(Front::Menu(menu)) = before { Some(menu.at) } else { None };
+                self.do_with_project(does, at);
+            }
+            Action::ReadAgain(path) => self.change_tree(|tree| tree.read_folder(&path)),
             Action::Terminal { machine, folder, user } => self.open_terminal(machine, folder, user),
             action => return self.middle.act(action).map(Message::Middle),
         }
@@ -1082,48 +1320,68 @@ impl App {
                 }
             }
             Control::Up => {
-                let up = self.tree().and_then(|tree| paths::parent(&tree.place.root)).map(str::to_owned);
+                let up = self.tree().and_then(Tree::root).and_then(paths::parent).map(str::to_owned);
                 if let Some(up) = up {
                     self.typed = None;
                     self.change_tree(|tree| tree.go(up));
                 }
             }
             Control::NewFile | Control::NewFolder => {
-                if let Some(folder) = self.tree().map(|tree| tree.place.root.clone()) {
+                if let Some(folder) = self.tree().and_then(Tree::root).map(str::to_owned) {
                     self.name(if control == Control::NewFile { Named::NewFile { folder } } else { Named::NewFolder { folder } });
                 }
             }
             Control::Refresh => self.change_tree(Tree::read_again),
             Control::NewTerminal => self.new_terminal(),
+            Control::Part(part) => self.show_part(part),
+            Control::NewProject => self.begin_project(),
+            Control::RenameProject => {
+                if let Some(id) = self.layout.project.clone() {
+                    self.do_with_project(Does::Rename(id), None);
+                }
+            }
+            Control::LeaveProject | Control::Project => self.leave_project(),
+            Control::SaveProject => self.take_edit(),
+            Control::CancelProject => self.drop_edit(),
             Control::Search | Control::Machines | Control::Path | Control::Tree | Control::Name | Control::Text | Control::Find | Control::Answer => {}
+            Control::ProjectName | Control::ProjectFolder => {}
         }
         Task::none()
     }
 
-    /// The rows of so many that are drawn, in a tree of this height.
-    pub fn drawn(&self, count: usize, height: f32) -> Range<usize> {
+    /// Which of the lines are drawn, in a column of this height.
+    pub fn drawn(&self, lines: &[Line<'_>], room: f32) -> Range<usize> {
         // Folding a folder can leave less than what it was scrolled by.
-        let top = self.top.min((count as f32 * ROW - height).max(0.0));
-        let first = ((top / ROW) as usize).saturating_sub(SPARE);
-        first..(((top + height) / ROW).ceil() as usize + SPARE).min(count)
+        let top = self.top.min((height(lines) - room).max(0.0));
+        let mut end = 0.0;
+        let ends: Vec<f32> = lines.iter().map(|line| { end += line.height(); end }).collect();
+        let first = ends.partition_point(|end| *end <= top);
+        // The first one that starts below.
+        let after = (ends.partition_point(|end| *end < top + room) + 1).min(lines.len());
+        first.saturating_sub(SPARE)..(after + SPARE).min(lines.len())
     }
 
-    /// Scrolls as little as needed to have this row in view.
-    fn scroll_to(&mut self, row: Option<usize>) -> Task<Message> {
-        let Some(row) = row else { return Task::none() };
-        let (start, height) = (row as f32 * ROW, self.height.get());
+    /// Scrolls as little as needed to have this line in view.
+    fn scroll_to(&mut self, line: Option<usize>) -> Task<Message> {
+        let Some(line) = line else { return Task::none() };
+        let lines = self.lines();
+        let (start, end, room, all) = (height(&lines[..line]), height(&lines[..=line]), self.height.get(), height(&lines));
         let to = if start < self.top {
             start
-        } else if start + ROW > self.top + height {
-            start + ROW - height
+        } else if end > self.top + room {
+            end - room
         } else {
             return Task::none();
         };
-        let all = self.tree().map_or(0, |tree| tree.rows().len()) as f32 * ROW;
-        // The rows there are drawn at once. A field for a name has to be, to get the keyboard.
-        self.top = to.min(all - height).max(0.0);
+        // The lines there are drawn at once. A field for a name has to be, to get the keyboard.
+        self.top = to.min(all - room).max(0.0);
         operation::scroll_to(TREE, AbsoluteOffset { x: 0.0, y: self.top })
     }
+}
+
+/// How high these lines are together.
+pub fn height(lines: &[Line<'_>]) -> f32 {
+    lines.iter().map(Line::height).sum()
 }
 
 /// What went wrong, without what was done to which path. Systems say that first, and a line of
@@ -1154,7 +1412,7 @@ pub mod tests {
         (app, asked)
     }
 
-    fn hear(app: &mut App, event: Event) {
+    pub fn hear(app: &mut App, event: Event) {
         let _ = app.update(Message::Connection(event));
     }
 
@@ -1163,7 +1421,7 @@ pub mod tests {
         hear(app, Event::Machines(vec![machine("d", "den", true), machine("s", "studio", true), machine("a", "attic", false)]));
     }
 
-    fn asked(mailbox: &Mailbox<Command>) -> Vec<String> {
+    pub fn asked(mailbox: &Mailbox<Command>) -> Vec<String> {
         let path = |command| match command {
             Command::List { machine, path } => format!("{machine}:{path}"),
             other => panic!("{other:?}"),
@@ -1171,11 +1429,20 @@ pub mod tests {
         std::iter::from_fn(|| mailbox.take()).map(path).collect()
     }
 
-    fn key(app: &mut App, key: Key) {
+    /// A line of the files of that machine is pressed, or has its menu opened.
+    pub fn entry(path: &str) -> Message {
+        Message::Entry(Of::Machine("d".into()), path.into())
+    }
+
+    pub fn tree_menu(path: &str) -> Message {
+        Message::TreeMenu(Some((Of::Machine("d".into()), path.into())), Point::ORIGIN)
+    }
+
+    pub fn key(app: &mut App, key: Key) {
         let _ = app.update(Message::Key(key));
     }
 
-    fn listed(app: &mut App, path: &str, names: &[&str]) {
+    pub fn listed(app: &mut App, path: &str, names: &[&str]) {
         hear(app, Event::Answer(Answer::Listed { machine: "d".into(), path: path.into(), answer: Ok(entries(names)) }));
     }
 
@@ -1187,7 +1454,7 @@ pub mod tests {
         let _ = app.update(Message::Machine("d".into()));
         assert_eq!(asked(&mailbox), ["d:/"]);
         listed(&mut app, "/", &["srv/", "a.txt"]);
-        let _ = app.update(Message::Entry("/srv".into()));
+        let _ = app.update(entry("/srv"));
         assert_eq!(asked(&mailbox), ["d:/srv"]);
         // Another machine, and back: nothing is read twice.
         let _ = app.update(Message::Machine("s".into()));
@@ -1203,7 +1470,7 @@ pub mod tests {
         connected(&mut first);
         let _ = first.update(Message::Machine("d".into()));
         listed(&mut first, "/", &["srv/"]);
-        let _ = first.update(Message::Entry("/srv".into()));
+        let _ = first.update(entry("/srv"));
         let _ = first.update(Message::Press(Control::Fold(Side::Tools)));
         drop(mailbox);
 
@@ -1224,7 +1491,7 @@ pub mod tests {
         connected(&mut app);
         let _ = app.update(Message::Machine("d".into()));
         listed(&mut app, "/", &["srv/"]);
-        let _ = app.update(Message::Entry("/srv".into()));
+        let _ = app.update(entry("/srv"));
         asked(&mailbox);
         hear(&mut app, Event::State(State::Lost("gone".into())));
         hear(&mut app, Event::Answer(Answer::Listed { machine: "d".into(), path: "/srv".into(), answer: Err("The connection was lost".into()) }));
@@ -1257,9 +1524,9 @@ pub mod tests {
         assert_eq!((app.problem.as_deref(), app.typed.as_deref()), (None, None));
         assert_eq!(asked(&mailbox), ["d:/srv/www"]);
         let _ = app.update(Message::Press(Control::Up));
-        assert_eq!(app.tree().expect("its tree").place.root, "/srv");
+        assert_eq!(app.tree().and_then(Tree::root), Some("/srv"));
         // Whatever else is done instead, the field shows again where the tree is.
-        for instead in [Message::Key(Key::Tab { back: false }), Message::Entry("/srv/a".into()), Message::InField(Control::Path, false)] {
+        for instead in [Message::Key(Key::Tab { back: false }), entry("/srv/a"), Message::InField(Control::Path, false)] {
             let _ = app.update(Message::Typed("/half".into()));
             assert!(app.typed.is_some() && !app.is_no_path());
             let _ = app.update(instead);
@@ -1283,6 +1550,8 @@ pub mod tests {
             Control::Fold(Side::Machines),
             Control::Search,
             Control::Fold(Side::Files),
+            Control::Part(Part::Files),
+            Control::Part(Part::Projects),
             Control::Fold(Side::Tools),
             Control::Home,
             Control::Fold(Side::Machines),
@@ -1299,7 +1568,7 @@ pub mod tests {
         key(&mut app, Key::Enter);
         assert_eq!((app.machine(), asked(&mailbox)), (Some("s"), vec!["s:/".to_owned()]));
         hear(&mut app, Event::Answer(Answer::Listed { machine: "s".into(), path: "/".into(), answer: Ok(entries(&["srv/"])) }));
-        let order = [Control::Fold(Side::Files), Control::NewFile, Control::NewFolder, Control::Refresh, Control::Path, Control::Tree, Control::Fold(Side::Tools)];
+        let order = [Control::Fold(Side::Files), Control::Part(Part::Files), Control::Part(Part::Projects), Control::NewFile, Control::NewFolder, Control::Refresh, Control::Path, Control::Tree, Control::Fold(Side::Tools)];
         assert_eq!(order.map(|_| tab(&mut app, false)), order);
         assert_eq!(tab(&mut app, true), Control::Tree);
         key(&mut app, Key::Towards(Towards::Down));
@@ -1348,15 +1617,15 @@ pub mod tests {
     }
 
     /// Opens a file, and answers with its text.
-    fn opened(app: &mut App, mailbox: &Mailbox<Command>, path: &str) {
-        let _ = app.update(Message::Entry(path.into()));
+    pub fn opened(app: &mut App, mailbox: &Mailbox<Command>, path: &str) {
+        let _ = app.update(entry(path));
         let Some(Command::Read { id, machine, path: asked, .. }) = mailbox.take() else { panic!("it is read") };
         assert_eq!((machine.as_str(), asked.as_str()), ("d", path));
         hear(app, Event::Answer(Answer::Read { id, answer: Ok(read("text", "v0")) }));
     }
 
     /// One with two files open.
-    fn with_files(name: &str) -> (App, Mailbox<Command>) {
+    pub fn with_files(name: &str) -> (App, Mailbox<Command>) {
         let (mut app, mailbox) = app(name);
         connected(&mut app);
         let _ = app.update(Message::Machine("d".into()));
@@ -1367,7 +1636,7 @@ pub mod tests {
         (app, mailbox)
     }
 
-    fn typed(app: &mut App, text: &str) {
+    pub fn typed(app: &mut App, text: &str) {
         let (id, _) = app.middle.shown().expect("a file");
         let _ = app.update(Message::Middle(middle::Message::Editor(id, EditorMessage::Paste(text.into()))));
     }
@@ -1450,7 +1719,7 @@ pub mod tests {
     }
 
     /// What the machine is asked to change, with its number.
-    fn change(mailbox: &Mailbox<Command>) -> (u64, Change, bool) {
+    pub fn change(mailbox: &Mailbox<Command>) -> (u64, Change, bool) {
         loop {
             match mailbox.take() {
                 Some(Command::Change { id, machine, change, force }) => {
@@ -1463,7 +1732,7 @@ pub mod tests {
         }
     }
 
-    fn changed(app: &mut App, id: u64, answer: Result<(), NotChanged>) {
+    pub fn changed(app: &mut App, id: u64, answer: Result<(), NotChanged>) {
         hear(app, Event::Answer(Answer::Changed { id, answer }));
     }
 
@@ -1471,7 +1740,7 @@ pub mod tests {
         Err(NotChanged::Failed(why.into()))
     }
 
-    fn choose(app: &mut App, label: &str) {
+    pub fn choose(app: &mut App, label: &str) {
         let action = match app.front.as_ref().expect("something to choose from") {
             Front::Menu(menu) => menu.items.iter().find(|item| item.label == label && !item.is_off).map(|item| item.action.clone()),
             Front::Question(question) => question.answers.iter().find(|(it, ..)| it == label).map(|(.., action)| action.clone()),
@@ -1486,7 +1755,7 @@ pub mod tests {
     #[test]
     fn a_new_file_opens_once_it_is_there() {
         let (mut app, mailbox) = with_files("app-new");
-        let _ = app.update(Message::TreeMenu(Some("/srv".into()), Point::ORIGIN));
+        let _ = app.update(tree_menu("/srv"));
         choose(&mut app, "New File");
         assert_eq!((app.focus, app.middle.is_typing()), (Some(Control::Name), false));
         let _ = app.update(Message::Naming("notes.md".into()));
@@ -1521,7 +1790,7 @@ pub mod tests {
         changed(&mut app, id, failed("no space"));
         assert_eq!((app.focus, naming(&app).and_then(|it| it.problem.as_deref())), (Some(Control::Name), Some("no space")));
         // Left like that, it is given up.
-        let _ = app.update(Message::Entry("/srv".into()));
+        let _ = app.update(entry("/srv"));
         assert!(naming(&app).is_none() && app.changes.is_empty());
         let _ = app.update(Message::Press(Control::NewFile));
         key(&mut app, Key::Escape);
@@ -1568,7 +1837,7 @@ pub mod tests {
     #[test]
     fn a_protected_place_is_asked_about() {
         let (mut app, mailbox) = with_files("app-protected");
-        let _ = app.update(Message::TreeMenu(Some("/b.txt".into()), Point::ORIGIN));
+        let _ = app.update(tree_menu("/b.txt"));
         choose(&mut app, "Rename");
         let _ = app.update(Message::Naming("c.txt".into()));
         let _ = app.update(Message::Named);
@@ -1588,7 +1857,7 @@ pub mod tests {
         assert_eq!(naming(&app), None);
         assert_eq!(app.middle.shown().map(|(_, tab)| tab.path.as_str()), Some("/c.txt"), "the open file has the new name");
         // Something else has to be answered first.
-        let _ = app.update(Message::Choose(Action::Change { machine: "d".into(), change: Change::Delete { path: "/a.txt".into() }, force: false }));
+        let _ = app.update(Message::Choose(Action::Change { of: Of::Machine("d".into()), machine: "d".into(), change: Change::Delete { path: "/a.txt".into() }, force: false }));
         let _ = app.update(Message::TreeMenu(None, Point::ORIGIN));
         let (id, ..) = change(&mailbox);
         changed(&mut app, id, Err(NotChanged::Protected));
@@ -1600,7 +1869,7 @@ pub mod tests {
         let (mut app, mailbox) = with_files("app-delete");
         typed(&mut app, "more ");
         app.focus = Some(Control::Tree);
-        let _ = app.update(Message::Entry("/b.txt".into()));
+        let _ = app.update(entry("/b.txt"));
         app.focus = Some(Control::Tree);
         let _ = app.update(Message::Released);
         key(&mut app, Key::Delete);
@@ -1657,12 +1926,12 @@ pub mod tests {
         app.height.set(10.0 * ROW);
         let _ = app.update(Message::Scrolled(300.0 * ROW));
         let _ = app.update(Message::Press(Control::NewFile));
-        assert!(app.top == 0.0 && app.drawn(501, 10.0 * ROW).contains(&0));
+        assert!(app.top == 0.0 && app.drawn(&app.lines(), 10.0 * ROW).contains(&0));
         key(&mut app, Key::Escape);
-        let _ = app.update(Message::TreeMenu(Some("/001".into()), Point::ORIGIN));
+        let _ = app.update(tree_menu("/001"));
         key(&mut app, Key::Escape);
         key(&mut app, Key::Towards(Towards::Last));
         key(&mut app, Key::Rename);
-        assert_eq!((app.top, app.drawn(500, 10.0 * ROW).end), (490.0 * ROW, 500));
+        assert_eq!((app.top, app.drawn(&app.lines(), 10.0 * ROW).end), (490.0 * ROW, 500));
     }
 }

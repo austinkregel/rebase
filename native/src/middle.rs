@@ -1,5 +1,6 @@
 //! The middle of the window: the open files and terminals, where each of them is, and what
-//! happens to them.
+//! happens to them. Every project has its own, beside those without a project. One of them shows,
+//! and the others stay as they are: their terminals go on, and changes aren't lost.
 //! `view/middle.rs` draws it. What it needs from the rest of the window it puts in `Out`s.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -130,6 +131,9 @@ struct Held {
 #[derive(Default)]
 pub struct Middle {
     pub panes: Panes,
+    /// The project that they belong to, if any, and those of the others.
+    project: Option<String>,
+    others: BTreeMap<Option<String>, Panes>,
     tabs: BTreeMap<TabId, Tab>,
     terminals: BTreeMap<TabId, Terminal>,
     pub finding: Option<Finding>,
@@ -146,25 +150,37 @@ pub struct Middle {
 }
 
 impl Middle {
-    /// What was open last time. The files are read once they show, and the terminals gone back to.
-    pub fn load(saved: Saved<Kept>) -> Middle {
+    /// What was open last time, without a project and in each. The files are read once they show,
+    /// and the terminals gone back to.
+    pub fn load(saved: impl IntoIterator<Item = (Option<String>, Saved<Kept>)>, project: Option<String>) -> Middle {
         let mut middle = Middle::default();
-        middle.panes = Panes::load(saved, &mut |kept| {
-            middle.last += 1;
-            let id = TabId(middle.last);
-            match kept {
-                Kept::File { machine, path } => drop(middle.tabs.insert(id, Tab::new(machine, path))),
-                Kept::Terminal { machine, user, session, number, folder } => {
-                    middle.terminals.insert(id, Terminal::again(machine, user, folder, number, session));
+        for (of, saved) in saved {
+            let panes = Panes::load(saved, &mut |kept| {
+                middle.last += 1;
+                let id = TabId(middle.last);
+                match kept {
+                    Kept::File { machine, path } => drop(middle.tabs.insert(id, Tab::new(machine, path))),
+                    Kept::Terminal { machine, user, session, number, folder } => {
+                        middle.terminals.insert(id, Terminal::again(machine, user, folder, number, session));
+                    }
                 }
-            }
-            id
-        });
+                id
+            });
+            middle.others.insert(of, panes);
+        }
+        middle.panes = middle.others.remove(&project).unwrap_or_default();
+        middle.project = project;
         middle
     }
 
-    pub fn save(&self) -> Saved<Kept> {
-        self.panes.save(&|id| match self.content(id) {
+    fn panes_of(&self, project: &Option<String>) -> Option<&Panes> {
+        if self.project == *project { Some(&self.panes) } else { self.others.get(project) }
+    }
+
+    /// What is to be remembered of a project, or of what is in none.
+    pub fn save(&self, project: &Option<String>) -> Saved<Kept> {
+        let Some(panes) = self.panes_of(project) else { return Saved::default() };
+        panes.save(&|id| match self.content(id) {
             Content::File(tab) => Some(Kept::File { machine: tab.machine.clone(), path: tab.path.clone() }),
             Content::Terminal(it) => Some(Kept::Terminal {
                 machine: it.machine.clone(),
@@ -175,6 +191,41 @@ impl Middle {
                 folder: it.folder.clone(),
             }),
         })
+    }
+
+    /// Shows what is open in this project, or what is in none.
+    pub fn go_to(&mut self, project: Option<String>) {
+        if self.project == project {
+            return;
+        }
+        self.held = None;
+        let finding = self.finding.take();
+        self.forget_found(finding.as_ref());
+        let panes = self.others.remove(&project).unwrap_or_default();
+        let before = std::mem::replace(&mut self.panes, panes);
+        self.others.insert(std::mem::replace(&mut self.project, project), before);
+        self.out.push(Out::Changed);
+    }
+
+    /// The project whose tabs show.
+    pub fn project(&self) -> Option<&str> {
+        self.project.as_deref()
+    }
+
+    /// How many files with changes, and how many terminals are open in a project.
+    pub fn count(&self, project: &str) -> (usize, usize) {
+        let Some(panes) = self.panes_of(&Some(project.to_owned())) else { return (0, 0) };
+        let tabs = || panes.in_order().into_iter().flat_map(|pane| &panes.group(pane).tabs);
+        let modified = tabs().filter(|id| self.tabs.get(id).is_some_and(Tab::is_modified)).count();
+        (modified, tabs().filter(|id| self.terminals.contains_key(id)).count())
+    }
+
+    /// Closes all that is open in a project. Whoever deleted it was told what is lost.
+    pub fn forget(&mut self, project: &str) {
+        let Some(panes) = self.panes_of(&Some(project.to_owned())) else { return };
+        let all: Vec<TabId> = panes.in_order().into_iter().flat_map(|pane| panes.group(pane).tabs.clone()).collect();
+        self.drop_tabs(&all);
+        self.others.remove(&Some(project.to_owned()));
     }
 
     /// The terminals that the next start goes back to.
@@ -204,15 +255,20 @@ impl Middle {
         self.panes.shown().and_then(|id| Some((id, self.terminals.get(&id)?)))
     }
 
-    /// All terminals, in the order they were opened in.
+    /// The terminals of the project that shows, in the order they were opened in.
     pub fn terminals(&self) -> impl Iterator<Item = (TabId, &Terminal)> {
-        self.terminals.iter().map(|(id, it)| (*id, it))
+        self.terminals.iter().map(|(id, it)| (*id, it)).filter(|(id, _)| self.panes.pane_of(*id).is_some())
     }
 
     pub fn name(&self, id: TabId) -> String {
         match self.content(id) {
             Content::File(tab) => tab.name().to_owned(),
-            Content::Terminal(it) => it.name(),
+            Content::Terminal(it) => {
+                let name = it.name();
+                // Several can be in the same folder.
+                let is_alone = self.terminals().all(|(other, it)| other == id || it.name() != name);
+                if is_alone { name } else { format!("{name} {}", it.number) }
+            }
         }
     }
 
@@ -254,7 +310,8 @@ impl Middle {
 
     /// Shows a file, in the tab that it has already or in a new one.
     pub fn open(&mut self, machine: &str, path: &str) {
-        let known = self.tabs.iter().find(|(_, tab)| tab.machine == machine && tab.path == path).map(|(id, _)| *id);
+        // In another project it can be open as well.
+        let known = self.within(machine, path).find(|(id, tab)| tab.path == path && self.panes.pane_of(*id).is_some()).map(|(id, _)| id);
         match known {
             Some(id) => self.panes.show(id),
             None => {
@@ -365,7 +422,13 @@ impl Middle {
             Answer::Patched { id, answer } => {
                 let Some((id, tab)) = self.tabs.iter_mut().find(|(_, tab)| tab.is_saving(id)) else { return };
                 let closes = tab.saved(&answer);
-                let id = *id;
+                let (id, file) = (*id, (tab.machine.clone(), tab.path.clone()));
+                if answer.is_ok() {
+                    // Another project can have it open, too.
+                    for (_, tab) in self.tabs.iter_mut().filter(|(it, tab)| **it != id && (&tab.machine, &tab.path) == (&file.0, &file.1)) {
+                        tab.is_old();
+                    }
+                }
                 if closes {
                     self.drop_tabs(&[id]);
                 } else if answer.is_err() {
@@ -598,7 +661,7 @@ impl Middle {
                 }
             }
             Action::Split(id, side) => self.split(id, side),
-            Action::Nothing | Action::Copy(_) | Action::Open(_) | Action::Name(_) | Action::Delete(_) | Action::Change { .. } | Action::Terminal { .. } => {}
+            Action::Nothing | Action::Copy(_) | Action::Open(_) | Action::Name(_) | Action::Delete(_) | Action::Change { .. } | Action::Terminal { .. } | Action::Project(_) | Action::ReadAgain(_) => {}
         }
         Task::none()
     }
@@ -669,6 +732,7 @@ impl Middle {
         }
         for id in ids {
             self.panes.close(*id);
+            self.others.values_mut().for_each(|panes| panes.close(*id));
             if let Some(mut tab) = self.tabs.remove(id)
                 && let Some(document) = tab.document_mut()
             {
@@ -882,12 +946,54 @@ pub mod tests {
     fn the_next_start_reads_what_shows() {
         let mut middle = with(&["a", "b", "c"]);
         middle.split(id(&middle, "c"), Direction::Right);
-        let json = serde_json::to_string(&middle.save()).expect("JSON");
-        let mut middle = Middle::load(serde_json::from_str(&json).expect("it is the same"));
+        let json = serde_json::to_string(&middle.save(&None)).expect("JSON");
+        let mut middle = Middle::load([(None, serde_json::from_str(&json).expect("it is the same"))], None);
         assert_eq!(names(&middle), "a <b> | <c>");
         assert_eq!(answer(&mut middle), ["/b", "/c"]);
         middle.turn(false);
         assert_eq!(answer(&mut middle), ["/a"]);
+    }
+
+    #[test]
+    fn every_project_has_its_own() {
+        let mut middle = with(&["a", "b"]);
+        type_in(&mut middle, "a");
+        let project = |it: &str| Some(it.to_owned());
+        middle.go_to(project("p"));
+        assert_eq!((names(&middle).as_str(), middle.project()), ("", Some("p")));
+        middle.open("d", "/b");
+        middle.open_terminal("d".into(), "ada".into(), Some("/srv/app".into()));
+        assert_eq!((names(&middle).as_str(), answer(&mut middle)), ("<b> | <app>", vec!["/b".to_owned()]), "also what is open elsewhere");
+        middle.open_terminal("d".into(), "ada".into(), Some("/srv/app".into()));
+        assert_eq!(names(&middle), "<b> | app 1 <app 2>");
+        // What was changed elsewhere is still there, and is counted.
+        assert_eq!((middle.unsaved().count(), middle.count("p"), middle.count("q")), (1, (0, 2), (0, 0)));
+        middle.go_to(None);
+        assert_eq!((names(&middle).as_str(), middle.terminals().count()), ("a <b>", 0));
+        assert!(middle.tabs[&id(&middle, "a")].is_modified());
+        // Saved in one, it is read again in the other.
+        type_in(&mut middle, "b");
+        let b = middle.panes.shown().expect("b");
+        middle.save_tab(b, false);
+        let [save] = saves(&mut middle)[..] else { panic!("one") };
+        middle.hear(Answer::Patched { id: save, answer: Ok(Written { size: 6, version: "v1".into() }) });
+        assert!(answer(&mut middle).is_empty(), "not while it doesn't show");
+        middle.go_to(project("p"));
+        assert_eq!(answer(&mut middle), ["/b"]);
+        // The next start has all of it.
+        let saved = [(None, middle.save(&None)), (project("p"), middle.save(&project("p")))];
+        let mut next = Middle::load(saved, project("p"));
+        assert_eq!(names(&next), "<b>", "terminals only once they have begun");
+        next.go_to(None);
+        assert_eq!(names(&next), "a <b>");
+        // From elsewhere, too.
+        next.deleted("d", "/b");
+        next.go_to(project("p"));
+        assert!(next.panes.is_empty());
+        middle.go_to(None);
+        middle.forget("p");
+        assert_eq!((middle.terminals.len(), middle.tabs.len(), middle.save(&project("p"))), (0, 2, Saved::default()));
+        middle.forget("q");
     }
 
     #[test]
@@ -1051,6 +1157,6 @@ pub mod tests {
         let _ = middle.update(Message::LetGo);
         let _ = middle.update(Message::LetGo);
         assert_eq!(middle.out().len(), 1);
-        assert!(matches!(middle.save(), Saved::Split { is_above: true, ratio: 0.7, .. }));
+        assert!(matches!(middle.save(&None), Saved::Split { is_above: true, ratio: 0.7, .. }));
     }
 }

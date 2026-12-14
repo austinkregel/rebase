@@ -1,20 +1,17 @@
 //! How the window is divided, and what was open in it. It is remembered between starts, for
 //! this device only.
 
-use std::collections::BTreeMap;
-use std::fs;
-use std::io::ErrorKind;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
 use crate::files::Place;
+use crate::kept::{self, Problem};
 use crate::middle::Kept;
 use crate::panes::Saved;
 
 const FILE: &str = "rebase.json";
-/// Where one that can't be read is put, for whoever wants to know what was in it.
-const DAMAGED: &str = "rebase.json.damaged";
 
 /// The width of a column that is folded up.
 pub const RAIL: f32 = 26.0;
@@ -37,6 +34,30 @@ impl Side {
     const ALL: [Side; 3] = [Side::Machines, Side::Files, Side::Tools];
 }
 
+/// What the column with the files is about.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Part {
+    /// All files of the chosen machine.
+    #[default]
+    Files,
+    /// All projects.
+    Projects,
+    /// The project that is open.
+    Project,
+}
+
+/// What is remembered of a project beside the project itself.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Work {
+    /// Whether its folders show in the list of projects.
+    pub is_unfolded: bool,
+    /// Its folders that are open, and those in them.
+    pub open: BTreeSet<String>,
+    /// What is open in the middle while the project is.
+    pub tabs: Saved<Kept>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 struct Column {
     width: f32,
@@ -52,18 +73,45 @@ pub struct Layout {
     pub machine: Option<String>,
     /// What was open on each machine.
     pub places: BTreeMap<String, Place>,
-    /// The open files and terminals, and how the middle is divided.
+    /// The open files and terminals without a project, and how the middle is divided.
     #[serde(default)]
     pub tabs: Saved<Kept>,
     /// The account that a terminal was opened with last, for each machine.
     #[serde(default)]
     pub accounts: BTreeMap<String, String>,
+    #[serde(default)]
+    pub part: Part,
+    /// For each project, by its id.
+    #[serde(default)]
+    pub work: BTreeMap<String, Work>,
+    /// The project that was chosen last in their list.
+    #[serde(default)]
+    pub chosen: Option<String>,
+    /// The project that is open. The window is for it alone.
+    #[serde(default)]
+    pub project: Option<String>,
+    /// The machines were folded for it, and come back after it.
+    #[serde(default)]
+    folded: bool,
 }
 
 impl Default for Layout {
     fn default() -> Layout {
         let column = |width, is_open| Column { width, is_open };
-        Layout { machines: column(190.0, true), files: column(230.0, true), tools: column(340.0, false), machine: None, places: BTreeMap::new(), tabs: Saved::default(), accounts: BTreeMap::new() }
+        Layout {
+            machines: column(190.0, true),
+            files: column(230.0, true),
+            tools: column(340.0, false),
+            machine: None,
+            places: BTreeMap::new(),
+            tabs: Saved::default(),
+            accounts: BTreeMap::new(),
+            part: Part::default(),
+            work: BTreeMap::new(),
+            chosen: None,
+            project: None,
+            folded: false,
+        }
     }
 }
 
@@ -71,32 +119,15 @@ impl Layout {
     /// The layout of last time, and what is wrong if that can't be read. It isn't worth
     /// stopping for, but the person should know why everything is back to where it began.
     pub fn load(folder: &Path) -> (Layout, Option<String>) {
-        let path = folder.join(FILE);
-        let bytes = match fs::read(&path) {
-            Ok(bytes) => bytes,
-            Err(e) if e.kind() == ErrorKind::NotFound => return (Layout::default(), None),
-            Err(e) => return (Layout::default(), Some(format!("The last layout can't be read: {e}"))),
-        };
-        match serde_json::from_slice(&bytes) {
-            Ok(layout) => (layout, None),
-            Err(e) => {
-                log::error!("{} is damaged: {e}", path.display());
-                if let Err(e) = fs::rename(&path, folder.join(DAMAGED)) {
-                    log::error!("it can't be put aside: {e}");
-                }
-                (Layout::default(), Some("The last layout was damaged, so this is a new one".into()))
-            }
+        match kept::load(folder, FILE) {
+            Ok(layout) => (layout.unwrap_or_default(), None),
+            Err(Problem::Damaged) => (Layout::default(), Some("The last layout was damaged, so this is a new one".into())),
+            Err(Problem::Unread(why)) => (Layout::default(), Some(format!("The last layout can't be read: {why}"))),
         }
     }
 
-    /// Replaces the file in one step, so a power cut leaves the old or the new one.
     pub fn save(&self, folder: &Path) -> Result<(), String> {
-        let new = folder.join(format!("{FILE}.new"));
-        let write = || -> std::io::Result<()> {
-            fs::write(&new, serde_json::to_vec(self)?)?;
-            fs::rename(&new, folder.join(FILE))
-        };
-        write().map_err(|e| format!("The layout can't be saved: {e}"))
+        kept::save(folder, FILE, self).map_err(|e| format!("The layout can't be saved: {e}"))
     }
 
     fn column(&self, side: Side) -> Column {
@@ -122,6 +153,20 @@ impl Layout {
     pub fn toggle(&mut self, side: Side) {
         let column = self.column_mut(side);
         column.is_open = !column.is_open;
+    }
+
+    /// Folds the machines while a project is open, and gives them back as they were.
+    pub fn open_project(&mut self, project: Option<String>) {
+        let was_open = self.project.is_some();
+        match (was_open, project.is_some()) {
+            (false, true) => {
+                self.folded = self.machines.is_open;
+                self.machines.is_open = false;
+            }
+            (true, false) => self.machines.is_open |= std::mem::take(&mut self.folded),
+            _ => {}
+        }
+        self.project = project;
     }
 
     /// The width that a column has in a window of this width. In a narrow one the columns give
@@ -178,14 +223,16 @@ mod tests {
             Kept::Terminal { machine: "m".into(), user: "ada".into(), session: "s1".into(), number: 2, folder: None },
         ], shown: 1 };
         layout.accounts.insert("m".into(), "ada".into());
+        let tabs = Saved::Tabs { tabs: vec![Kept::File { machine: "m".into(), path: "/srv/b".into() }], shown: 0 };
+        layout.work.insert("p".into(), Work { is_unfolded: true, open: ["/srv".into()].into(), tabs });
+        (layout.part, layout.chosen) = (Part::Project, Some("p".into()));
+        layout.open_project(Some("p".into()));
         layout.save(&folder).expect("it can be saved");
         assert_eq!(Layout::load(&folder), (layout, None));
 
-        fs::write(folder.join(FILE), "{").expect("it can be written");
+        std::fs::write(folder.join(FILE), "{").expect("it can be written");
         let (layout, problem) = Layout::load(&folder);
         assert!(layout == Layout::default() && problem.is_some_and(|it| it.contains("damaged")));
-        assert_eq!(fs::read(folder.join(DAMAGED)).expect("it was kept"), b"{");
-        assert_eq!(Layout::load(&folder).1, None, "it is said once");
         assert!(Layout::default().save(Path::new("/nowhere")).is_err());
     }
 
@@ -203,6 +250,36 @@ mod tests {
         layout.toggle(Side::Machines);
         assert_eq!(widths(&layout, 750.0), [RAIL, 230.0, 125.0]);
         assert!(!layout.is_open(Side::Machines));
+    }
+
+    #[test]
+    fn machines_are_folded_for_a_project() {
+        let mut layout = Layout::default();
+        let mut go = |project: Option<&str>| {
+            layout.open_project(project.map(str::to_owned));
+            layout.is_open(Side::Machines)
+        };
+        assert_eq!([Some("a"), Some("b"), None, None].map(&mut go), [false, false, true, true]);
+        go(Some("a"));
+        layout.toggle(Side::Machines);
+        layout.open_project(Some("b".into()));
+        assert!(layout.is_open(Side::Machines), "someone wanted to see them");
+        layout.open_project(None);
+        layout.toggle(Side::Machines);
+        layout.open_project(Some("a".into()));
+        layout.open_project(None);
+        assert!(!layout.is_open(Side::Machines), "they were folded before");
+    }
+
+    /// Those of the first versions had no projects.
+    #[test]
+    fn an_older_one_is_still_good() {
+        let mut json = serde_json::to_value(Layout::default()).expect("JSON");
+        let fields = json.as_object_mut().expect("an object");
+        for new in ["part", "work", "chosen", "project", "folded"] {
+            fields.remove(new).expect("it is one of them");
+        }
+        assert_eq!(serde_json::from_value::<Layout>(json).expect("a layout"), Layout::default());
     }
 
     #[test]

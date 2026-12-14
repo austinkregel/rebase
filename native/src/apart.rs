@@ -22,7 +22,7 @@ impl<'a, K, M> Apart<'a, K, M> {
     }
 }
 
-impl<K: Copy + PartialEq + 'static, M> Widget<M, Theme, Renderer> for Apart<'_, K, M> {
+impl<K: Clone + PartialEq + 'static, M> Widget<M, Theme, Renderer> for Apart<'_, K, M> {
     fn size(&self) -> Size<Length> {
         self.content.as_widget().size()
     }
@@ -36,7 +36,7 @@ impl<K: Copy + PartialEq + 'static, M> Widget<M, Theme, Renderer> for Apart<'_, 
     }
 
     fn state(&self) -> tree::State {
-        tree::State::new(self.of)
+        tree::State::new(self.of.clone())
     }
 
     fn children(&self) -> Vec<Tree> {
@@ -48,7 +48,7 @@ impl<K: Copy + PartialEq + 'static, M> Widget<M, Theme, Renderer> for Apart<'_, 
         if *of == self.of {
             tree.diff_children(std::slice::from_ref(&self.content));
         } else {
-            *of = self.of;
+            of.clone_from(&self.of);
             tree.children = self.children();
         }
     }
@@ -86,7 +86,7 @@ impl<K: Copy + PartialEq + 'static, M> Widget<M, Theme, Renderer> for Apart<'_, 
     }
 }
 
-impl<'a, K: Copy + PartialEq + 'static, M: 'a> From<Apart<'a, K, M>> for Element<'a, M> {
+impl<'a, K: Clone + PartialEq + 'static, M: 'a> From<Apart<'a, K, M>> for Element<'a, M> {
     fn from(apart: Apart<'a, K, M>) -> Self {
         Element::new(apart)
     }

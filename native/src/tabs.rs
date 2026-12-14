@@ -208,6 +208,14 @@ impl Tab {
         }
     }
 
+    /// The file was saved from elsewhere. Without changes of its own it is read again once it
+    /// shows; with some, saving it will say so.
+    pub fn is_old(&mut self) {
+        if !self.is_modified() {
+            (self.state, self.reading) = (State::Closed, None);
+        }
+    }
+
     /// Does what the line above the text offers. Saving is a command of its own.
     pub fn act(&mut self, act: Act, next: &mut u64) -> Option<Command> {
         match (act, &mut self.state) {

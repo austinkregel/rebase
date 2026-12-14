@@ -1,34 +1,54 @@
-//! The column with the files of a server.
+//! The column with the files: those of a server, the projects, and the project that is open.
 
-use iced::widget::{column, container, opaque, responsive, row, space};
+use iced::widget::{Row as Across, column, container, opaque, responsive, row, space};
 use iced::{Alignment, Element, Length, Padding, Point, mouse};
 
-use super::{HEAD, fold, note, rail, tool};
-use crate::app::{App, Control, Message, NAME, PATH, ROW, TREE};
+use super::middle::waiting;
+use super::{HEAD, fold, note, projects, rail, tool};
+use crate::app::{App, Control, Line, Message, NAME, PATH, ROW, TREE, height};
 use crate::around::Around;
 use crate::connection::State;
-use crate::files::{Kind, Row, Tree, What};
-use crate::layout::Side;
-use crate::look::{self, ACCENT, BODY, FG, LINE, MICRO, MUTED, RED, SMALL, SUBTLE, Tool, YELLOW, dot, filled, icon};
+use crate::files::{Kind, Of, Row, What};
+use crate::layout::{Part, Side};
+use crate::look::{self, ACCENT, BODY, FG, LINE, MICRO, MUTED, RED, SMALL, SUBTLE, Tool, YELLOW, dot, icon};
 use crate::paths;
 
 /// Where the first line starts, and how much further in every folder inside another does.
-const START: f32 = 8.0;
-const INDENT: f32 = 14.0;
-const CHEVRON: f32 = 12.0;
-const ICON: f32 = 14.0;
+pub const START: f32 = 8.0;
+pub const INDENT: f32 = 14.0;
+pub const CHEVRON: f32 = 12.0;
+pub const ICON: f32 = 14.0;
 /// Between the parts of a line.
-const GAP: f32 = 3.0;
+pub const GAP: f32 = 3.0;
 
 pub fn view(app: &App) -> Element<'_, Message> {
     if !app.layout.is_open(Side::Files) {
         return rail(app, Side::Files, space().into());
     }
-    let head = row![part(icon::FILES), space().width(Length::Fill), fold(app, Side::Files)].align_y(Alignment::Center);
+    let parts = app.parts().map(|part| {
+        let (drawing, name) = match part {
+            Part::Files => (icon::FILES, "Files"),
+            Part::Projects => (icon::PROJECTS, "Projects"),
+            Part::Project => (icon::PROJECT, "Project"),
+        };
+        let control = Control::Part(part);
+        look::part(drawing, name, HEAD, app.layout.part == part, app.is_focused(control), Message::Press(control))
+    });
+    let parts = Across::with_children(parts).spacing(6);
+    let head = row![parts, space().width(Length::Fill), fold(app, Side::Files)].align_y(Alignment::Center);
     let head = container(head).padding([0, 8]).center_y(HEAD);
-    let Some(tree) = app.tree() else {
+    let content = match app.layout.part {
+        Part::Files => files(app),
+        Part::Projects => projects::list(app),
+        Part::Project => projects::one(app),
+    };
+    column![head, look::line_across(), content].into()
+}
+
+fn files(app: &App) -> Element<'_, Message> {
+    let Some((tree, root)) = app.tree().and_then(|tree| Some((tree, tree.root()?))) else {
         let section = look::section("files", None, vec![]);
-        return column![head, look::line_across(), section, look::line_across(), note("choose a server to see its files")].into();
+        return column![section, look::line_across(), note("choose a server to see its files")].into();
     };
     let mut tools = Vec::new();
     if app.machine().is_some_and(|machine| app.is_changing(machine)) {
@@ -36,7 +56,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
     } else if app.is_there() && tree.is_reading() {
         tools.push(look::hint(dot(6.0, YELLOW), "Reading"));
     }
-    if paths::parent(&tree.place.root).is_some() {
+    if paths::parent(root).is_some() {
         tools.push(tool(app, icon::UP, "The folder above", Tool::Small, Control::Up));
     }
     if app.is_there() {
@@ -44,7 +64,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         tools.push(tool(app, icon::NEW_FOLDER, "New folder", Tool::Small, Control::NewFolder));
     }
     tools.push(tool(app, icon::AGAIN, "Read again", Tool::Small, Control::Refresh));
-    let path = app.typed.as_deref().unwrap_or(&tree.place.root);
+    let path = app.typed.as_deref().unwrap_or(root);
     let line = if app.is_no_path() { RED } else { LINE };
     let path = look::entry(PATH, "a folder, like /srv", path, BODY, [4, 6].into(), Some(line)).on_input(Message::Typed).on_submit(Message::Go);
     let is_away = app.state == State::Connected && !app.is_there();
@@ -60,43 +80,66 @@ pub fn view(app: &App) -> Element<'_, Message> {
         _ if is_unknown => space().into(),
         // With nothing else to show, there is room for the whole sentence.
         [Row { what: What::Problem(why), .. }] => container(look::words(why, SMALL, RED)).padding([8, 10]).into(),
-        _ => responsive(move |room| lines(app, tree, room.height)).into(),
+        _ => lines(app),
     };
     // The notice has its place also when there is none: if the lines had another place in the
     // column, they would forget how far they were scrolled.
     let section = look::section("files", None, tools);
-    column![head, look::line_across(), section, look::line_across(), container(path).padding(6), look::line_across(), notice, lines].into()
+    column![section, look::line_across(), container(path).padding(6), look::line_across(), notice, lines].into()
 }
 
-/// The part of the column that shows.
-fn part<'a>(drawing: &'static [u8]) -> Element<'a, Message> {
-    const LINE_HEIGHT: f32 = 2.0;
-    let line = container(space().width(Length::Fill).height(LINE_HEIGHT)).style(filled(ACCENT));
-    column![container(look::icon(drawing, 18.0, FG)).center(Length::Fill), line].width(22).height(HEAD).into()
+/// The lines of the column that show. A folder can have thousands.
+pub fn lines(app: &App) -> Element<'_, Message> {
+    responsive(move |room| {
+        app.height.set(room.height);
+        let lines = app.lines();
+        let drawn = app.drawn(&lines, room.height);
+        let (above, below) = (height(&lines[..drawn.start]), height(&lines[drawn.end..]));
+        let mut shown = column![space().height(above)];
+        for line in lines.into_iter().skip(drawn.start).take(drawn.len()) {
+            shown = shown.push(match line {
+                Line::File(of, row) => one(app, of, row),
+                other => projects::line(app, other),
+            });
+        }
+        let lines = look::scrolling(TREE, shown.push(space().height(below)));
+        let lines = lines.on_scroll(|at| Message::Scrolled(at.absolute_offset().y)).height(Length::Fill);
+        Around::new(lines).on_press(|button, at| (button == mouse::Button::Right).then_some(Message::TreeMenu(None, at))).into()
+    })
+    .into()
 }
 
-/// The lines of the tree that show. A folder can have thousands.
-fn lines<'a>(app: &'a App, tree: &'a Tree, height: f32) -> Element<'a, Message> {
-    app.height.set(height);
-    let rows = tree.rows();
-    let count = rows.len();
-    let drawn = app.drawn(count, height);
-    let mut shown = column![space().height(drawn.start as f32 * ROW)];
-    for row in rows.into_iter().skip(drawn.start).take(drawn.len()) {
-        shown = shown.push(one(app, row));
-    }
-    let shown = shown.push(space().height((count - drawn.end) as f32 * ROW));
-    let lines = look::scrolling(TREE, shown).on_scroll(|at| Message::Scrolled(at.absolute_offset().y)).height(Length::Fill);
-    Around::new(lines).on_press(|button, at| (button == mouse::Button::Right).then_some(Message::TreeMenu(None, at))).into()
+/// What shows that something can be opened, or is open.
+pub fn chevron<'a>(is_open: bool) -> Element<'a, Message> {
+    look::icon(if is_open { icon::OPEN } else { icon::CLOSED }, CHEVRON, SUBTLE).into()
 }
 
-fn one<'a>(app: &App, row: Row<'a>) -> Element<'a, Message> {
-    let start = START + row.depth as f32 * INDENT;
+fn one<'a>(app: &App, of: &Of, row: Row<'a>) -> Element<'a, Message> {
+    // In the list a project's folders are in the project.
+    let depth = row.depth + usize::from(app.layout.part == Part::Projects);
+    let start = START + depth as f32 * INDENT;
     let pad = Padding { left: start, right: look::BAR + GAP, ..Padding::ZERO };
     // Where the icons of the files beside it are.
     let plain = |content| container(content).padding(Padding { left: start + CHEVRON + GAP, ..pad }).center_y(ROW).clip(true).into();
+    // A line that can be pressed.
+    let pressed = |content: Across<'a, Message>, path: String, is_selected| {
+        let is_focused = is_selected && app.is_focused(Control::Tree);
+        let content = content.spacing(GAP).align_y(Alignment::Center);
+        let line = look::row_button(content, ROW, pad, is_selected, is_focused, Message::Entry(of.clone(), path.clone()));
+        let (top, of) = (app.top, of.clone());
+        let menu = move |button, at: Point| (button == mouse::Button::Right).then(|| Message::TreeMenu(Some((of.clone(), path.clone())), Point::new(at.x, at.y - top)));
+        Around::new(line).on_press(menu)
+    };
     match row.what {
-        What::Reading => plain(look::short("reading…", SMALL, SUBTLE)),
+        What::Reading => {
+            let machine = app.machine_of(of).unwrap_or_default();
+            plain(look::short(waiting(app, machine, "reading…"), SMALL, SUBTLE))
+        }
+        What::Folder { path, is_open, is_selected } => {
+            let drawing = if is_open { icon::FOLDER_OPEN } else { icon::FOLDER };
+            let content = row![chevron(is_open), look::icon(drawing, ICON, SUBTLE), look::short(paths::name(path), BODY, FG)];
+            look::hint(pressed(content, path.to_owned(), is_selected), path)
+        }
         What::Empty => plain(look::short("empty", SMALL, SUBTLE)),
         What::Problem(why) => plain(look::hint(look::short(why, SMALL, RED), why)),
         What::More(count) => {
@@ -105,22 +148,14 @@ fn one<'a>(app: &App, row: Row<'a>) -> Element<'a, Message> {
         }
         What::Entry { path, entry, is_open, is_selected } => {
             let is_folder = entry.kind == Kind::Dir;
-            let chevron: Element<'_, Message> = match (is_folder, is_open) {
-                (true, true) => look::icon(icon::OPEN, CHEVRON, SUBTLE).into(),
-                (true, false) => look::icon(icon::CLOSED, CHEVRON, SUBTLE).into(),
-                (false, _) => space().width(CHEVRON).into(),
-            };
+            let chevron = if is_folder { chevron(is_open) } else { space().width(CHEVRON).into() };
             let drawing = if !is_folder { icon::FILE } else if is_open { icon::FOLDER_OPEN } else { icon::FOLDER };
             let color = if is_selected { FG } else { MUTED };
-            let mut content = row![chevron, look::icon(drawing, ICON, SUBTLE), look::short(entry.name.as_str(), BODY, color)].spacing(GAP);
+            let mut content = row![chevron, look::icon(drawing, ICON, SUBTLE), look::short(entry.name.as_str(), BODY, color)];
             if entry.is_link {
                 content = content.push(look::hint(look::short("→", MICRO, SUBTLE), format!("A link to {}", entry.target)));
             }
-            let is_focused = is_selected && app.is_focused(Control::Tree);
-            let line = look::row_button(content.align_y(Alignment::Center), ROW, pad, is_selected, is_focused, Message::Entry(path.clone()));
-            let top = app.top;
-            let menu = move |button, at: Point| (button == mouse::Button::Right).then(|| Message::TreeMenu(Some(path.clone()), Point::new(at.x, at.y - top)));
-            Around::new(line).on_press(menu).into()
+            pressed(content, path, is_selected).into()
         }
         What::Naming(naming) => {
             let (drawing, hint) = if naming.kind == Kind::Dir { (icon::FOLDER, "folder name") } else { (icon::FILE, "file name") };

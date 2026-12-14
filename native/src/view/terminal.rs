@@ -128,7 +128,7 @@ pub fn list(app: &App) -> Element<'_, Message> {
         let machine = app.machines.get(&terminal.machine).map_or(terminal.machine.as_str(), |it| it.name());
         let content = row![
             dot(6.0, color(terminal)),
-            look::short_wide(terminal.name(), BODY, FG),
+            look::short_wide(app.middle.name(id), BODY, FG),
             container(look::short(machine, SMALL, SUBTLE)).max_width(80),
             look::plain_tool(icon::CLOSE, Tool::Bare, SUBTLE, false, Some(Message::Middle(Change::Close(id)))),
         ];

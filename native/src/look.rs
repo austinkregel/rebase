@@ -93,6 +93,7 @@ pub mod icon {
         ADD = "plus" BOTTOM = "chevron-double-down" CLEAR = "trash" PREVIOUS = "chevron-up" NEW_TERMINAL = "terminal"
         NEW_FILE = "document-plus" NEW_FOLDER = "folder-plus"
         AGAIN = "arrow-path" UP = "arrow-up" CHARGING = "bolt" OPEN = "chevron-down" CLOSED = "chevron-right" CLOSE = "close"
+        BRANCH = "branch" EDIT = "pencil-square" PROJECT = "viewfinder-circle" PROJECTS = "beaker"
         FILE = "document" FILES = "files" FOLD_LEFT = "fold-left" FOLD_RIGHT = "fold-right" FOLDER = "folder"
         FOLDER_OPEN = "folder-open" HOME = "home" SEARCH = "search" SERVERS = "servers"
         TERMINAL = "terminal-outline" THERMOMETER = "thermometer"
@@ -293,6 +294,17 @@ pub fn plain_tool<'a, M: Clone + 'a>(drawing: &'static [u8], tool: Tool, color: 
     ring(control, ROUND.into(), false, focused.then_some(ACCENT))
 }
 
+/// One of the things that a column can show. The one that does has a line below it.
+pub fn part<'a, M: Clone + 'a>(drawing: &'static [u8], name: &'a str, height: f32, is_shown: bool, focused: bool, message: M) -> Element<'a, M> {
+    const WIDTH: f32 = 26.0;
+    const LINE_HEIGHT: f32 = 2.0;
+    let color = if is_shown { FG } else { SUBTLE };
+    let drawing = container(icon_that_lights(drawing, 18.0, color, if is_shown { FG } else { MUTED })).center(Length::Fill);
+    let line = container(space().width(Length::Fill).height(LINE_HEIGHT)).style(filled(if is_shown { ACCENT } else { Color::TRANSPARENT }));
+    let control = button(iced::widget::column![drawing, line]).width(WIDTH).height(height).padding(0).on_press(message).style(|_, _| button::Style::default());
+    hint(ring(control, ROUND.into(), true, focused.then_some(ACCENT)), name)
+}
+
 /// Part of a list that can be pressed, as wide as the list.
 pub fn row_button<'a, M: Clone + 'a>(content: impl Into<Element<'a, M>>, height: f32, pad: Padding, is_active: bool, focused: bool, message: M) -> Element<'a, M> {
     let control = button(container(content).center_y(Length::Fill).clip(true))
@@ -393,6 +405,15 @@ pub fn banner<'a, M: 'a>(says: impl IntoFragment<'a>, color: Color, actions: Vec
     let says = words(says, SMALL, color).width(Length::Fill).wrapping(Wrapping::WordOrGlyph);
     let content = row![says].extend(actions).spacing(10).align_y(Alignment::Center);
     iced::widget::column![container(content).padding([5, 10]).width(Length::Fill).style(filled(SURFACE)), line_across()].into()
+}
+
+/// The button with words that does what most people want.
+pub fn main_push<'a, M: Clone + 'a>(label: &'a str, color: Color, focused: bool, message: M) -> Element<'a, M> {
+    let control = button(words(label, BODY, BG).wrapping(Wrapping::None)).padding([5, 11]).on_press(message).style(move |_, status| {
+        let color = if status == button::Status::Hovered { Color { a: 0.9, ..color } } else { color };
+        button::Style { background: Some(color.into()), border: Border { radius: ROUND.into(), ..Border::default() }, ..button::Style::default() }
+    });
+    ring(control, ROUND.into(), false, focused.then_some(FG))
 }
 
 /// A button with words.

@@ -4,6 +4,7 @@ mod files;
 mod front;
 mod machines;
 mod middle;
+mod projects;
 mod status;
 mod terminal;
 mod tools;

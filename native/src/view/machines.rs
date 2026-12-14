@@ -74,9 +74,28 @@ fn color(app: &App, machine: &Machine) -> Color {
     }
 }
 
-/// Only their dots. The names show when the pointer rests on one.
+/// One server in a line, for the project that is on it.
+pub fn in_short<'a>(app: &'a App, id: &'a str) -> Element<'a, Message> {
+    let machine = app.machines.get(id);
+    let color = machine.map_or(SUBTLE, |machine| color(app, machine));
+    let mut line = row![dot(7.0, color), look::short(machine.map_or(id, |it| it.name()), SMALL, SUBTLE)].spacing(6).align_y(Alignment::Center);
+    let figures = machine.filter(|_| app.answers(id)).and_then(|it| app.machines.figures(it));
+    for (name, percent) in figures.into_iter().flat_map(|it| [("cpu", it.processor), ("mem", it.memory)]) {
+        if let Some(percent) = percent {
+            line = line.push(look::short(format!("· {name} {percent}%"), SMALL, SUBTLE));
+        }
+    }
+    if app.state == State::Connected && app.machines.are_known() && !app.answers(id) {
+        line = line.push(look::short("· offline", SMALL, YELLOW));
+    }
+    line.into()
+}
+
+/// Only their dots. The names show when the pointer rests on one. While a project is open that is
+/// only its server: the others are there once the column is open.
 fn folded(app: &App) -> Element<'_, Message> {
-    let dots = app.machines.found("").into_iter().map(|machine| {
+    let is_shown = |machine: &&Machine| app.open_one().is_none_or(|project| project.machine == machine.id());
+    let dots = app.machines.found("").into_iter().filter(is_shown).map(|machine| {
         let content = container(dot(7.0, color(app, machine))).center_x(Length::Fill);
         look::hint(button(app, machine, content.into(), RAIL, Padding::ZERO), machine.name())
     });
