@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
+use crate::connection::Change;
 use crate::paths;
 
 /// An agent stops at this many names. Until v0.0.58 it didn't say so (compute-agent,
@@ -62,11 +63,51 @@ struct Folder {
     is_old: bool,
 }
 
+/// What a name is typed for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Named {
+    NewFile { folder: String },
+    NewFolder { folder: String },
+    Rename { path: String },
+}
+
+impl Named {
+    /// The folder that the name is for.
+    fn folder(&self) -> &str {
+        match self {
+            Named::NewFile { folder } | Named::NewFolder { folder } => folder,
+            Named::Rename { path } => paths::parent(path).unwrap_or(path),
+        }
+    }
+
+    /// The name that it has now.
+    fn now(&self) -> &str {
+        match self {
+            Named::NewFile { .. } | Named::NewFolder { .. } => "",
+            Named::Rename { path } => paths::name(path),
+        }
+    }
+}
+
+/// A name that is being typed in the tree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Naming {
+    pub named: Named,
+    pub typed: String,
+    /// Why that can't be its name.
+    pub problem: Option<String>,
+    /// The machine was asked for it, and hasn't answered.
+    pub is_asked: bool,
+    /// What is renamed, or would be there.
+    pub kind: Kind,
+}
+
 #[derive(Debug)]
 pub struct Tree {
     pub place: Place,
     folders: BTreeMap<String, Folder>,
     selected: Option<String>,
+    naming: Option<Naming>,
 }
 
 /// A line of the tree.
@@ -79,6 +120,8 @@ pub struct Row<'a> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum What<'a> {
     Entry { path: String, entry: &'a Entry, is_open: bool, is_selected: bool },
+    /// Where the name is typed.
+    Naming(&'a Naming),
     Reading,
     Empty,
     Problem(&'a str),
@@ -88,7 +131,7 @@ pub enum What<'a> {
 
 impl Tree {
     pub fn new(place: Place) -> Tree {
-        Tree { place, folders: BTreeMap::new(), selected: None }
+        Tree { place, folders: BTreeMap::new(), selected: None, naming: None }
     }
 
     /// The folders to ask the machine for now. They count as asked for.
@@ -118,7 +161,7 @@ impl Tree {
         (folder.entries, folder.problem) = match answer {
             Ok(Listing { mut entries, is_cut }) => {
                 folder.is_cut = is_cut || entries.len() >= MOST;
-                entries.sort_by_cached_key(|entry| (entry.kind != Kind::Dir, entry.name.to_lowercase(), entry.name.clone()));
+                sort(&mut entries);
                 (Some(entries), None)
             }
             Err(why) => (None, Some(why)),
@@ -128,6 +171,12 @@ impl Tree {
             && self.entry(selected).is_none()
         {
             self.selected = None;
+        }
+        let named = self.naming.as_ref().filter(|naming| naming.named.folder() == path);
+        if let Some(Naming { named: Named::Rename { path }, .. }) = named
+            && self.entry(path).is_none()
+        {
+            self.naming = None;
         }
     }
 
@@ -139,10 +188,20 @@ impl Tree {
         }
     }
 
+    /// The folder that this is in is read again.
+    pub fn read_around(&mut self, path: &str) {
+        if let Some(folder) = paths::parent(path).and_then(|folder| self.folders.get_mut(folder)) {
+            // An answer that is on its way may be from before.
+            folder.asked = false;
+            folder.is_old = true;
+        }
+    }
+
     /// Opens another folder at the top.
     pub fn go(&mut self, root: String) {
         self.place.root = root;
         self.selected = None;
+        self.naming = None;
         self.read_again();
     }
 
@@ -155,14 +214,18 @@ impl Tree {
         Some((path, self.entry(path)?))
     }
 
-    fn entry(&self, path: &str) -> Option<&Entry> {
+    pub fn entry(&self, path: &str) -> Option<&Entry> {
         let folder = paths::parent(path)?;
         self.folders.get(folder)?.entries.iter().flatten().find(|entry| paths::join(folder, &entry.name) == path)
     }
 
+    pub fn select(&mut self, path: &str) {
+        self.selected = Some(path.to_owned());
+    }
+
     /// Selects it, and opens or closes it if it is a folder.
     pub fn press(&mut self, path: &str) {
-        self.selected = Some(path.to_owned());
+        self.select(path);
         if self.entry(path).is_some_and(|entry| entry.kind == Kind::Dir) {
             self.open(path, !self.place.open.contains(path));
         }
@@ -182,13 +245,169 @@ impl Tree {
         }
     }
 
+    /// A name can be typed for this now. New things are shown in their folder, so that opens.
+    pub fn name(&mut self, named: Named) {
+        let kind = match &named {
+            Named::NewFile { .. } => Kind::File,
+            Named::NewFolder { .. } => Kind::Dir,
+            Named::Rename { path } => match self.entry(path) {
+                Some(entry) => entry.kind,
+                // It went away while the menu was there.
+                None => return,
+            },
+        };
+        match &named {
+            Named::NewFile { folder } | Named::NewFolder { folder } if *folder != self.place.root => {
+                let folder = folder.clone();
+                self.open(&folder, true);
+            }
+            Named::NewFile { .. } | Named::NewFolder { .. } => {}
+            Named::Rename { path } => self.selected = Some(path.clone()),
+        }
+        let typed = named.now().to_owned();
+        self.naming = Some(Naming { named, typed, problem: None, is_asked: false, kind });
+    }
+
+    pub fn naming(&self) -> Option<&Naming> {
+        self.naming.as_ref()
+    }
+
+    pub fn typed(&mut self, name: String) {
+        // Once the machine was asked, it is too late for another name.
+        if let Some(naming) = self.naming.as_mut().filter(|naming| !naming.is_asked) {
+            naming.typed = name;
+            naming.problem = None;
+        }
+    }
+
+    pub fn stop_naming(&mut self) {
+        self.naming = None;
+    }
+
+    /// What the typed name leads to. The name is done with if there is nothing to do; if it
+    /// can't be had, it says why.
+    pub fn named(&mut self) -> Option<Change> {
+        let naming = self.naming.as_ref().filter(|naming| !naming.is_asked)?;
+        let (folder, now) = (naming.named.folder().to_owned(), naming.named.now());
+        let name = naming.typed.trim().to_owned();
+        if name.is_empty() || naming.typed == now {
+            self.naming = None;
+            return None;
+        }
+        let path = paths::join(&folder, &name);
+        let is_taken = name != now && self.entry(&path).is_some();
+        let checked = paths::check_name(&folder, &name).and_then(|()| if is_taken { Err(format!("{name} is there already")) } else { Ok(()) });
+        let naming = self.naming.as_mut().expect("it was there just now");
+        if let Err(why) = checked {
+            naming.problem = Some(why);
+            return None;
+        }
+        naming.is_asked = true;
+        Some(match &naming.named {
+            Named::NewFile { .. } => Change::NewFile { path },
+            Named::NewFolder { .. } => Change::NewFolder { path },
+            Named::Rename { path: from } => Change::Rename { from: from.clone(), to: path },
+        })
+    }
+
+    /// Whether the typed name is what this change is for.
+    pub fn is_naming(&self, change: &Change) -> bool {
+        let Some(naming) = &self.naming else { return false };
+        match (&naming.named, change) {
+            (Named::NewFile { folder }, Change::NewFile { path }) | (Named::NewFolder { folder }, Change::NewFolder { path }) => {
+                paths::join(folder, naming.typed.trim()) == *path
+            }
+            (Named::Rename { path }, Change::Rename { from, .. }) => path == from,
+            _ => false,
+        }
+    }
+
+    /// The machine is asked for it once more.
+    pub fn is_asked_again(&mut self, change: &Change) {
+        if self.is_naming(change) {
+            let naming = self.naming.as_mut().expect("it was there just now");
+            (naming.is_asked, naming.problem) = (true, None);
+        }
+    }
+
+    /// The machine didn't do what the name was for. Another name may help.
+    pub fn not_named(&mut self, why: String) {
+        if let Some(naming) = self.naming.as_mut().filter(|naming| naming.is_asked) {
+            naming.is_asked = false;
+            naming.problem = Some(why);
+        }
+    }
+
+    /// The machine has done this. What is shown is changed at once, and read again as well.
+    pub fn changed(&mut self, change: &Change) {
+        let (path, added) = match change {
+            Change::NewFile { path } => (path, Some(new(path, Kind::File))),
+            Change::NewFolder { path } => (path, Some(new(path, Kind::Dir))),
+            Change::Delete { path } => {
+                let next = self.beside(path);
+                self.selected = self.selected.take().and_then(|selected| if selected == *path || paths::is_within(&selected, path) { next } else { Some(selected) });
+                self.place.open.retain(|open| open != path && !paths::is_within(open, path));
+                self.folders.retain(|folder, _| folder != path && !paths::is_within(folder, path));
+                (path, None)
+            }
+            Change::Rename { from, to } => {
+                let entry = self.entry(from).map(|entry| Entry { name: paths::name(to).to_owned(), ..entry.clone() });
+                let now = |path: String| paths::moved(&path, from, to).unwrap_or(path);
+                self.selected = self.selected.take().map(now);
+                self.place.open = std::mem::take(&mut self.place.open).into_iter().map(now).collect();
+                // What was asked for under the old name won't be answered under the new one.
+                let move_folder = |(path, folder): (String, Folder)| match paths::moved(&path, from, to) {
+                    Some(path) => (path, Folder { asked: false, is_old: true, ..folder }),
+                    None => (path, folder),
+                };
+                self.folders = std::mem::take(&mut self.folders).into_iter().map(move_folder).collect();
+                self.take_out(from);
+                (to, entry)
+            }
+        };
+        self.take_out(path);
+        let entries = paths::parent(path).and_then(|folder| self.folders.get_mut(folder)?.entries.as_mut());
+        if let (Some(added), Some(entries)) = (added, entries) {
+            entries.push(added);
+            sort(entries);
+        }
+        self.read_around(path);
+    }
+
+    fn take_out(&mut self, path: &str) {
+        if let Some(entries) = paths::parent(path).and_then(|folder| self.folders.get_mut(folder)?.entries.as_mut()) {
+            entries.retain(|entry| entry.name != paths::name(path));
+        }
+    }
+
+    /// The line after it, the one before if that was the last, or the folder it is in.
+    fn beside(&self, path: &str) -> Option<String> {
+        let folder = paths::parent(path)?;
+        let names: Vec<&str> = self.folders.get(folder)?.entries.iter().flatten().map(|entry| entry.name.as_str()).collect();
+        let at = names.iter().position(|name| *name == paths::name(path))?;
+        let next = names.get(at + 1).or(at.checked_sub(1).map(|before| &names[before]));
+        next.map(|name| paths::join(folder, name)).or((folder != self.place.root).then(|| folder.to_owned()))
+    }
+
     pub fn rows(&self) -> Vec<Row<'_>> {
         let mut rows = Vec::new();
         self.add_rows(&self.place.root, 0, &mut rows);
         rows
     }
 
+    fn add_naming<'a>(naming: &'a Naming, depth: usize, rows: &mut Vec<Row<'a>>) {
+        rows.push(Row { depth, what: What::Naming(naming) });
+        if let Some(why) = &naming.problem {
+            rows.push(Row { depth, what: What::Problem(why) });
+        }
+    }
+
     fn add_rows<'a>(&'a self, path: &str, depth: usize, rows: &mut Vec<Row<'a>>) {
+        let naming = self.naming.as_ref().filter(|naming| naming.named.folder() == path);
+        let new = naming.filter(|naming| !matches!(naming.named, Named::Rename { .. }));
+        if let Some(new) = new {
+            Self::add_naming(new, depth, rows);
+        }
         let folder = self.folders.get(path);
         if let Some(why) = folder.and_then(|folder| folder.problem.as_deref()) {
             rows.push(Row { depth, what: What::Problem(why) });
@@ -198,14 +417,17 @@ impl Tree {
             rows.push(Row { depth, what: What::Reading });
             return;
         };
-        if entries.is_empty() {
+        if entries.is_empty() && new.is_none() {
             rows.push(Row { depth, what: What::Empty });
         }
         for entry in entries {
             let inside = paths::join(path, &entry.name);
             let is_open = entry.kind == Kind::Dir && self.place.open.contains(&inside);
             let is_selected = self.selected.as_ref() == Some(&inside);
-            rows.push(Row { depth, what: What::Entry { path: inside.clone(), entry, is_open, is_selected } });
+            match naming {
+                Some(naming) if naming.named == (Named::Rename { path: inside.clone() }) => Self::add_naming(naming, depth, rows),
+                _ => rows.push(Row { depth, what: What::Entry { path: inside.clone(), entry, is_open, is_selected } }),
+            }
             if is_open {
                 self.add_rows(&inside, depth + 1, rows);
             }
@@ -213,6 +435,12 @@ impl Tree {
         if is_cut {
             rows.push(Row { depth, what: What::More(entries.len()) });
         }
+    }
+
+    /// The row that has to be in view: where a name is typed, or what is selected.
+    pub fn row_in_view(&self) -> Option<usize> {
+        let naming = self.rows().iter().position(|row| matches!(row.what, What::Naming(_)));
+        naming.or_else(|| self.selected_row())
     }
 
     /// The row of what is selected, if it is in an open folder.
@@ -234,7 +462,7 @@ impl Tree {
         let at = paths.iter().position(|(path, ..)| Some(path) == self.selected.as_ref());
         let Some(at) = at else {
             // Nothing is selected, or it is in a folder that was closed.
-            let outside = self.selected.as_ref().and_then(|selected| paths.iter().rposition(|(path, ..)| is_within(selected, path)));
+            let outside = self.selected.as_ref().and_then(|selected| paths.iter().rposition(|(path, ..)| paths::is_within(selected, path)));
             self.selected = Some(paths[outside.unwrap_or(0)].0.clone());
             return;
         };
@@ -249,7 +477,7 @@ impl Tree {
                 return;
             }
             Towards::In => match paths.get(at + 1) {
-                Some((next, ..)) if is_within(next, path) => at + 1,
+                Some((next, ..)) if paths::is_within(next, path) => at + 1,
                 _ => at,
             },
             Towards::Out if *is_open => {
@@ -262,8 +490,13 @@ impl Tree {
     }
 }
 
-fn is_within(path: &str, folder: &str) -> bool {
-    std::iter::successors(paths::parent(path), |path| paths::parent(path)).any(|it| it == folder)
+fn sort(entries: &mut [Entry]) {
+    entries.sort_by_cached_key(|entry| (entry.kind != Kind::Dir, entry.name.to_lowercase(), entry.name.clone()));
+}
+
+/// Something that was just made.
+fn new(path: &str, kind: Kind) -> Entry {
+    Entry { name: paths::name(path).to_owned(), kind, size: 0, is_link: false, target: String::new() }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -305,6 +538,7 @@ pub mod tests {
                     let sign = if entry.kind == Kind::File { "" } else if is_open { "-" } else { "+" };
                     format!("{sign}{}{}", entry.name, if is_selected { " <" } else { "" })
                 }
+                What::Naming(Naming { typed, is_asked, .. }) => format!("[{typed}]{}", if *is_asked { "?" } else { "" }),
                 What::Reading => "…".into(),
                 What::Empty => "(empty)".into(),
                 What::Problem(why) => format!("!{why}"),
@@ -422,6 +656,108 @@ pub mod tests {
         assert_eq!(tree.selected_row(), None);
         tree.step(Towards::Down);
         assert_eq!(tree.selected_row(), Some(1));
+    }
+
+    /// With `/srv` open, and in it `www/` and `notes`.
+    fn with_srv() -> Tree {
+        let mut tree = tree();
+        tree.press("/srv");
+        tree.wanted();
+        tree.received("/srv", Ok(entries(&["www/", "notes"])));
+        tree
+    }
+
+    #[test]
+    fn a_new_thing_is_named_in_its_folder() {
+        let mut tree = tree();
+        tree.name(Named::NewFile { folder: "/srv".into() });
+        assert_eq!(shown(&tree), ["+etc", "-srv", "  []", "  …", "A.txt", "b.txt"], "the folder opens");
+        assert_eq!(tree.wanted(), ["/srv"]);
+        tree.received("/srv", Ok(Listing::default()));
+        tree.typed(" notes ".into());
+        assert_eq!(shown(&tree)[1..4], ["-srv", "  [ notes ]", "A.txt"], "it isn't empty");
+        let change = tree.named();
+        assert_eq!(change, Some(Change::NewFile { path: "/srv/notes".into() }));
+        tree.typed("too late".into());
+        assert_eq!((shown(&tree)[2].as_str(), tree.named()), ("  [ notes ]?", None), "once is enough");
+        tree.not_named("no space".into());
+        assert_eq!(shown(&tree)[2..4], ["  [ notes ]", "  !no space"]);
+        tree.typed("n".into());
+        assert_eq!(shown(&tree)[2..4], ["  [n]", "A.txt"]);
+        tree.named();
+        tree.stop_naming();
+        tree.changed(&Change::NewFile { path: "/srv/n".into() });
+        assert_eq!(shown(&tree)[1..4], ["-srv", "  n", "A.txt"], "it is there at once");
+        assert_eq!(tree.wanted(), ["/srv"], "and read again");
+        // At the top.
+        tree.name(Named::NewFolder { folder: "/".into() });
+        assert_eq!(shown(&tree)[..2], ["[]", "+etc"]);
+        assert_eq!((tree.named(), tree.naming()), (None, None), "nothing typed is nothing to do");
+    }
+
+    #[test]
+    fn a_name_that_cannot_be() {
+        let mut tree = with_srv();
+        let mut why = |named: Named, name: &str| {
+            tree.name(named);
+            tree.typed(name.into());
+            assert_eq!(tree.named(), None);
+            let problem = tree.naming().and_then(|naming| naming.problem.clone());
+            assert!(tree.named().is_none() && problem == tree.naming().and_then(|naming| naming.problem.clone()));
+            problem.unwrap_or_default()
+        };
+        let notes = || Named::Rename { path: "/srv/notes".into() };
+        assert!(why(notes(), "www").contains("www is there already"));
+        assert!(why(notes(), "a/b").contains("/ in it"));
+        assert!(why(Named::NewFolder { folder: "/srv".into() }, "notes").contains("notes is there already"));
+        assert_eq!(why(notes(), "notes"), "", "that is its name");
+        assert_eq!(why(Named::Rename { path: "/gone".into() }, "x"), "");
+        assert_eq!(tree.naming(), None);
+    }
+
+    #[test]
+    fn what_is_renamed_takes_all_in_it_along() {
+        let mut tree = with_srv();
+        tree.press("/srv/www");
+        assert_eq!(tree.wanted(), ["/srv/www"]);
+        tree.received("/srv/www", Ok(entries(&["one"])));
+        tree.press("/srv/www/one");
+        tree.name(Named::Rename { path: "/srv".into() });
+        assert_eq!(shown(&tree), ["+etc", "[srv]", "  -www", "    one", "  notes", "A.txt", "b.txt"], "the name stands in its place");
+        assert_eq!(tree.row_in_view(), Some(1));
+        tree.typed("data".into());
+        let change = tree.named().expect("it is renamed");
+        assert_eq!(change, Change::Rename { from: "/srv".into(), to: "/data".into() });
+        tree.changed(&change);
+        tree.stop_naming();
+        assert_eq!(shown(&tree), ["-data <", "  -www", "    one", "  notes", "+etc", "A.txt", "b.txt"]);
+        assert_eq!(tree.place.open, ["/data".to_owned(), "/data/www".into()].into());
+        assert_eq!(tree.wanted(), ["/", "/data", "/data/www"]);
+        // Something else was quicker.
+        tree.name(Named::Rename { path: "/data".into() });
+        tree.received("/", Ok(entries(&["etc/"])));
+        assert_eq!((shown(&tree), tree.naming()), (vec!["+etc".to_owned()], None));
+    }
+
+    #[test]
+    fn what_is_deleted_leaves_the_keyboard_beside_it() {
+        let mut tree = with_srv();
+        let mut delete = |path: &str| {
+            tree.changed(&Change::Delete { path: path.into() });
+            (shown(&tree), tree.place.open.len())
+        };
+        assert_eq!(delete("/b.txt").0, ["+etc", "-srv <", "  +www", "  notes", "A.txt"]);
+        tree.press("/srv/www");
+        let mut delete = |path: &str| {
+            tree.changed(&Change::Delete { path: path.into() });
+            (shown(&tree), tree.place.open.len())
+        };
+        assert_eq!(delete("/srv/www"), (["+etc", "-srv", "  notes <", "A.txt"].map(str::to_owned).to_vec(), 1));
+        assert_eq!(delete("/srv/notes").0, ["+etc", "-srv <", "  (empty)", "A.txt"]);
+        assert_eq!(delete("/srv"), (["+etc", "A.txt <"].map(str::to_owned).to_vec(), 0));
+        assert_eq!(delete("/A.txt").0, ["+etc <"]);
+        assert_eq!(delete("/etc").0, ["(empty)"]);
+        assert_eq!(tree.selected(), None);
     }
 
     #[test]

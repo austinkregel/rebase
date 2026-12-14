@@ -2,9 +2,36 @@
 //! button of the mouse was pressed, and which keys belong to the window and not to the part.
 
 use iced::advanced::layout::{Layout, Limits, Node};
-use iced::advanced::widget::{Operation, Tree, tree};
+use iced::advanced::widget::operation::{Outcome, Scrollable};
+use iced::advanced::widget::{self, Id, Operation, Tree, tree};
 use iced::advanced::{Clipboard, Shell, Widget, mouse, overlay, renderer};
-use iced::{Element, Event, Length, Point, Rectangle, Renderer, Size, Theme, Vector};
+use iced::{Element, Event, Length, Point, Rectangle, Renderer, Size, Task, Theme, Vector};
+
+/// Where something that is scrolled is in the window.
+pub fn place_of(id: &'static str) -> Task<Rectangle> {
+    struct Place {
+        id: Id,
+        found: Option<Rectangle>,
+    }
+
+    impl Operation<Rectangle> for Place {
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<Rectangle>)) {
+            operate(self);
+        }
+
+        fn scrollable(&mut self, id: Option<&Id>, bounds: Rectangle, _: Rectangle, _: Vector, _: &mut dyn Scrollable) {
+            if id == Some(&self.id) {
+                self.found = Some(bounds);
+            }
+        }
+
+        fn finish(&self) -> Outcome<Rectangle> {
+            self.found.map_or(Outcome::None, Outcome::Some)
+        }
+    }
+
+    widget::operate(Place { id: Id::new(id), found: None })
+}
 
 type Pressed<'a, M> = Box<dyn Fn(mouse::Button, Point) -> Option<M> + 'a>;
 

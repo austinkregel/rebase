@@ -1,10 +1,11 @@
 //! The column with the files of a server.
 
-use iced::widget::{column, container, responsive, row, space};
-use iced::{Alignment, Element, Length, Padding};
+use iced::widget::{column, container, opaque, responsive, row, space};
+use iced::{Alignment, Element, Length, Padding, Point, mouse};
 
 use super::{HEAD, fold, note, rail, tool};
-use crate::app::{App, Control, Message, PATH, ROW, TREE};
+use crate::app::{App, Control, Message, NAME, PATH, ROW, TREE};
+use crate::around::Around;
 use crate::connection::State;
 use crate::files::{Kind, Row, Tree, What};
 use crate::layout::Side;
@@ -18,8 +19,6 @@ const CHEVRON: f32 = 12.0;
 const ICON: f32 = 14.0;
 /// Between the parts of a line.
 const GAP: f32 = 3.0;
-/// Rows drawn above and below what shows, so that scrolling never uncovers a gap.
-const SPARE: usize = 4;
 
 pub fn view(app: &App) -> Element<'_, Message> {
     if !app.layout.is_open(Side::Files) {
@@ -32,11 +31,17 @@ pub fn view(app: &App) -> Element<'_, Message> {
         return column![head, look::line_across(), section, look::line_across(), note("choose a server to see its files")].into();
     };
     let mut tools = Vec::new();
-    if app.is_there() && tree.is_reading() {
+    if app.machine().is_some_and(|machine| app.is_changing(machine)) {
+        tools.push(look::hint(dot(6.0, YELLOW), "Changing"));
+    } else if app.is_there() && tree.is_reading() {
         tools.push(look::hint(dot(6.0, YELLOW), "Reading"));
     }
     if paths::parent(&tree.place.root).is_some() {
         tools.push(tool(app, icon::UP, "The folder above", Tool::Small, Control::Up));
+    }
+    if app.is_there() {
+        tools.push(tool(app, icon::NEW_FILE, "New file", Tool::Small, Control::NewFile));
+        tools.push(tool(app, icon::NEW_FOLDER, "New folder", Tool::Small, Control::NewFolder));
     }
     tools.push(tool(app, icon::AGAIN, "Read again", Tool::Small, Control::Refresh));
     let path = app.typed.as_deref().unwrap_or(&tree.place.root);
@@ -75,16 +80,14 @@ fn lines<'a>(app: &'a App, tree: &'a Tree, height: f32) -> Element<'a, Message> 
     app.height.set(height);
     let rows = tree.rows();
     let count = rows.len();
-    // Folding a folder can leave less than what it was scrolled by.
-    let top = app.top.min((count as f32 * ROW - height).max(0.0));
-    let first = ((top / ROW) as usize).saturating_sub(SPARE);
-    let last = (((top + height) / ROW).ceil() as usize + SPARE).min(count);
-    let mut shown = column![space().height(first as f32 * ROW)];
-    for row in rows.into_iter().skip(first).take(last - first) {
+    let drawn = app.drawn(count, height);
+    let mut shown = column![space().height(drawn.start as f32 * ROW)];
+    for row in rows.into_iter().skip(drawn.start).take(drawn.len()) {
         shown = shown.push(one(app, row));
     }
-    let shown = shown.push(space().height((count - last) as f32 * ROW));
-    look::scrolling(TREE, shown).on_scroll(|at| Message::Scrolled(at.absolute_offset().y)).height(Length::Fill).into()
+    let shown = shown.push(space().height((count - drawn.end) as f32 * ROW));
+    let lines = look::scrolling(TREE, shown).on_scroll(|at| Message::Scrolled(at.absolute_offset().y)).height(Length::Fill);
+    Around::new(lines).on_press(|button, at| (button == mouse::Button::Right).then_some(Message::TreeMenu(None, at))).into()
 }
 
 fn one<'a>(app: &App, row: Row<'a>) -> Element<'a, Message> {
@@ -114,7 +117,18 @@ fn one<'a>(app: &App, row: Row<'a>) -> Element<'a, Message> {
                 content = content.push(look::hint(look::short("→", MICRO, SUBTLE), format!("A link to {}", entry.target)));
             }
             let is_focused = is_selected && app.is_focused(Control::Tree);
-            look::row_button(content.align_y(Alignment::Center), ROW, pad, is_selected, is_focused, Message::Entry(path))
+            let line = look::row_button(content.align_y(Alignment::Center), ROW, pad, is_selected, is_focused, Message::Entry(path.clone()));
+            let top = app.top;
+            let menu = move |button, at: Point| (button == mouse::Button::Right).then(|| Message::TreeMenu(Some(path.clone()), Point::new(at.x, at.y - top)));
+            Around::new(line).on_press(menu).into()
+        }
+        What::Naming(naming) => {
+            let (drawing, hint) = if naming.kind == Kind::Dir { (icon::FOLDER, "folder name") } else { (icon::FILE, "file name") };
+            let line = if naming.problem.is_some() { RED } else if naming.is_asked { LINE } else { ACCENT };
+            let field = look::entry(NAME, hint, &naming.typed, BODY, [1, 4].into(), Some(line)).on_input(Message::Naming).on_submit(Message::Named);
+            let content = row![space().width(CHEVRON), look::icon(drawing, ICON, SUBTLE), field].spacing(GAP).align_y(Alignment::Center);
+            // What is pressed in it is for the field only.
+            opaque(container(content).padding(pad).center_y(ROW))
         }
     }
 }

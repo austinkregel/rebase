@@ -6,7 +6,7 @@ use sunday_kit::widgets::ring;
 
 use crate::app::{App, Message};
 use crate::front::{Action, Front, Item, Kind, Menu, Question};
-use crate::look::{self, ACCENT, BG, BODY, ELEVATED, FG, HOVER, LINE, MUTED, ROUND, SUBTLE, TITLE, rounded};
+use crate::look::{self, ACCENT, BG, BODY, ELEVATED, FG, HOVER, LINE, MUTED, RED, ROUND, SUBTLE, TITLE, rounded};
 
 const MENU: &str = "menu";
 /// How wide a question is at most.
@@ -41,7 +41,8 @@ fn menu(menu: &Menu) -> Element<'_, Message> {
 }
 
 fn one(item: &Item, is_chosen: bool) -> Element<'_, Message> {
-    button(container(look::short(item.label.as_str(), BODY, if item.is_off { SUBTLE } else { MUTED })).center_y(Length::Fill))
+    let color = if item.is_off { SUBTLE } else if item.is_dangerous { RED } else { MUTED };
+    button(container(look::short(item.label.as_str(), BODY, color)).center_y(Length::Fill))
         .width(Length::Fill)
         .height(Menu::ITEM)
         .padding([0, 12])
@@ -73,11 +74,13 @@ fn question(question: &Question, is_by_key: bool) -> Element<'_, Message> {
 
 fn answer<'a>(label: &'a str, kind: Kind, is_focused: bool, action: &Action) -> Element<'a, Message> {
     let message = Message::Choose(action.clone());
-    if kind == Kind::Plain {
-        return look::push(label, is_focused, message);
-    }
-    let control = button(look::words(label, BODY, BG)).padding([5, 11]).on_press(message).style(|_, status| {
-        let color = if status == button::Status::Hovered { Color { a: 0.9, ..ACCENT } } else { ACCENT };
+    let back = match kind {
+        Kind::Plain => return look::push(label, is_focused, message),
+        Kind::Main => ACCENT,
+        Kind::Danger => RED,
+    };
+    let control = button(look::words(label, BODY, BG)).padding([5, 11]).on_press(message).style(move |_, status| {
+        let color = if status == button::Status::Hovered { Color { a: 0.9, ..back } } else { back };
         button::Style { background: Some(color.into()), border: Border { radius: ROUND.into(), ..Border::default() }, ..button::Style::default() }
     });
     ring(control, ROUND.into(), false, is_focused.then_some(FG))

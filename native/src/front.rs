@@ -3,7 +3,8 @@
 use iced::widget::pane_grid::Direction;
 use iced::{Point, Size};
 
-use crate::files::Towards;
+use crate::connection::Change;
+use crate::files::{Named, Towards};
 use crate::panes::TabId;
 
 /// What can be chosen in front of the window.
@@ -20,6 +21,13 @@ pub enum Action {
     /// To a new part on that side.
     Split(TabId, Direction),
     Copy(String),
+    /// Opens a file or folder of the tree.
+    Open(String),
+    /// A name is typed in the tree.
+    Name(Named),
+    /// Asks first.
+    Delete(String),
+    Change { machine: String, change: Change, force: bool },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -30,11 +38,12 @@ pub struct Item {
     pub is_off: bool,
     /// There is a line before it.
     pub starts: bool,
+    pub is_dangerous: bool,
 }
 
 impl Item {
     pub fn new(label: impl Into<String>, action: Action) -> Item {
-        Item { label: label.into(), action, is_off: false, starts: false }
+        Item { label: label.into(), action, is_off: false, starts: false, is_dangerous: false }
     }
 
     pub fn off_if(self, is_off: bool) -> Item {
@@ -43,6 +52,10 @@ impl Item {
 
     pub fn starting(self) -> Item {
         Item { starts: true, ..self }
+    }
+
+    pub fn dangerous(self) -> Item {
+        Item { is_dangerous: true, ..self }
     }
 }
 
@@ -60,6 +73,8 @@ pub enum Kind {
     Plain,
     /// What most people want.
     Main,
+    /// There is no way back.
+    Danger,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -74,6 +89,14 @@ pub struct Question {
 pub enum Front {
     Menu(Menu),
     Question(Question),
+}
+
+impl Question {
+    /// About something with no way back. Enter alone doesn't do it.
+    pub fn dangerous(asks: String, says: String, does: &str, action: Action) -> Question {
+        let answers = vec![("Cancel".to_owned(), Kind::Plain, Action::Nothing), (does.to_owned(), Kind::Danger, action)];
+        Question { asks, says, answers, chosen: 0 }
+    }
 }
 
 impl Menu {

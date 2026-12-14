@@ -4,15 +4,15 @@ Rebase as a program for Sunday, written with [iced](https://iced.rs): no web vie
 Rebase's own look. The app in the rest of this repository is not touched by it.
 
 So far: the window with its columns, the machines with how they are doing, their files as a
-tree, and opening, editing and saving those in tabs and splits. Next: making, renaming and
-deleting files, and terminals. What texts are edited with is in [docs/editor.md](docs/editor.md).
+tree where they are made, renamed and deleted, and opening, editing and saving them in tabs
+and splits. Next: terminals. What texts are edited with is in [docs/editor.md](docs/editor.md).
 
 ## The window
 
 | Part | |
 |---|---|
 | Servers | Those that are connected first. Figures turn yellow at 70% and orange at 90%, the temperature within 5° of the limit of its sensor |
-| Files | The tree of the chosen server. The field above it takes any path |
+| Files | The tree of the chosen server. The field above it takes any path. What can be done with a file or folder is in the menu of the right button, and beside the lines the one for the folder at the top |
 | The middle | The open files, in tabs. A tab can be dragged to another place among the tabs, or to a side of a part to split it. It stays when another server is chosen |
 | Tools | Empty |
 | The line at the bottom | The connection, the server, the path of the file, and how many files have changes that aren't saved |
@@ -26,13 +26,20 @@ its tab shows, and changes that weren't saved are gone with the program.
 A tab with changes has a dot, and closing it asks first. If something else changed the file
 meanwhile, nothing is overwritten: the line above the text says so.
 
+A name is typed where it will be, in the tree. Enter takes it, and so does going on to
+something else; Esc doesn't. If it can't be had, the line below says why, and another can be
+typed. Open files go along when they or their folder are renamed, and close when they are
+deleted. Deleting asks first, and so does anything in a folder that the system needs.
+
 | Key | |
 |---|---|
 | Tab, Shift+Tab | the next or previous part of the window |
 | Enter, Space | press a button, choose a machine, open or close a folder |
 | ↑ ↓ Home End | move in a list |
 | → ← | open a folder and go into it; close it and go out |
-| Esc | empty the search; put the path back; close a menu or a question |
+| Esc | empty the search; put the path back; give up a name; close a menu or a question |
+| F2, Delete | rename or delete what is selected in the tree |
+| Menu, Shift+F10 | what can be done with it |
 | F6, Shift+F6 | the next or previous of: the servers, the files, every part of the middle. In a text Tab is for the text, so this is the way out |
 | Ctrl+S | save |
 | Ctrl+W | close the tab |

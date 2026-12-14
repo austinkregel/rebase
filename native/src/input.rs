@@ -16,6 +16,10 @@ pub enum Key {
     Enter,
     Towards(Towards),
     Escape,
+    /// What can be done with what the keyboard is on.
+    Menu,
+    Rename,
+    Delete,
 }
 
 /// Keys that mean the same wherever the keyboard is.
@@ -86,6 +90,10 @@ pub fn read(event: Event, status: event::Status, _: window::Id) -> Option<Messag
                 Named::ArrowUp => Key::Towards(Towards::Up),
                 _ if used => return None,
                 Named::Enter | Named::Space if !repeat => Key::Enter,
+                Named::ContextMenu if !repeat => Key::Menu,
+                Named::F10 if !repeat && modifiers == Modifiers::SHIFT => Key::Menu,
+                Named::F2 if !repeat && modifiers.is_empty() => Key::Rename,
+                Named::Delete if !repeat && modifiers.is_empty() => Key::Delete,
                 Named::ArrowRight => Key::Towards(Towards::In),
                 Named::ArrowLeft => Key::Towards(Towards::Out),
                 Named::Home => Key::Towards(Towards::First),

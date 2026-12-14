@@ -62,6 +62,15 @@ pub enum Change {
     Delete { path: String },
 }
 
+impl Change {
+    /// What it is about. For a new name, that is the old one.
+    pub fn path(&self) -> &str {
+        match self {
+            Change::NewFile { path } | Change::NewFolder { path } | Change::Delete { path } | Change::Rename { from: path, .. } => path,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Answer {
     Listed { machine: String, path: String, answer: Result<Listing, String> },
@@ -368,7 +377,7 @@ impl Requests {
                 let refused = if !says.error.is_empty() {
                     says.why()
                 } else if let Some(entry) = taken {
-                    format!("There is a {} already", entry.name)
+                    format!("{} is there already", entry.name)
                 } else if says.truncated {
                     "The folder is too full to tell whether the name is free".into()
                 } else {

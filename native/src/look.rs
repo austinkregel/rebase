@@ -63,6 +63,7 @@ pub mod icon {
         ($($name:ident = $file:literal)*) => { $(pub const $name: &[u8] = include_bytes!(concat!("../icons/", $file, ".svg"));)* };
     }
     icons! {
+        NEW_FILE = "document-plus" NEW_FOLDER = "folder-plus"
         AGAIN = "arrow-path" UP = "arrow-up" CHARGING = "bolt" OPEN = "chevron-down" CLOSED = "chevron-right" CLOSE = "close"
         FILE = "document" FILES = "files" FOLD_LEFT = "fold-left" FOLD_RIGHT = "fold-right" FOLDER = "folder"
         FOLDER_OPEN = "folder-open" HOME = "home" SEARCH = "search" SERVERS = "servers"

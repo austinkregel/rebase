@@ -150,6 +150,39 @@ impl Middle {
         self.focus();
     }
 
+    /// The tabs of a file, or of all files in a folder.
+    fn within<'a>(&'a self, machine: &'a str, path: &'a str) -> impl Iterator<Item = (TabId, &'a Tab)> {
+        let is_it = move |tab: &Tab| tab.machine == machine && (tab.path == path || paths::is_within(&tab.path, path));
+        self.tabs.iter().filter(move |(_, tab)| is_it(tab)).map(|(id, tab)| (*id, tab))
+    }
+
+    /// How many files there have changes that aren't saved.
+    pub fn unsaved_within(&self, machine: &str, path: &str) -> usize {
+        self.within(machine, path).filter(|(_, tab)| tab.is_modified()).count()
+    }
+
+    /// A file or folder of a machine was renamed. What is open of it stays open.
+    pub fn renamed(&mut self, machine: &str, from: &str, to: &str) {
+        // A file that isn't there any more can have had the new name. With changes it stays.
+        let gone: Vec<TabId> = self.within(machine, to).filter(|(_, tab)| !tab.is_modified()).map(|(id, _)| id).collect();
+        self.drop_tabs(&gone);
+        let moved: Vec<TabId> = self.within(machine, from).map(|(id, _)| id).collect();
+        for id in &moved {
+            let tab = self.tabs.get_mut(id).expect("it is open");
+            let path = paths::moved(&tab.path, from, to).expect("it is in there");
+            tab.moved(path);
+        }
+        if !moved.is_empty() {
+            self.out.push(Out::Changed);
+        }
+    }
+
+    /// A file or folder of a machine is gone. Whoever deleted it was told about the changes in it.
+    pub fn deleted(&mut self, machine: &str, path: &str) {
+        let gone: Vec<TabId> = self.within(machine, path).map(|(id, _)| id).collect();
+        self.drop_tabs(&gone);
+    }
+
     /// Machines that were away are there again.
     pub fn are_back(&mut self, machines: &BTreeSet<String>) {
         for tab in self.tabs.values_mut().filter(|tab| machines.contains(&tab.machine)) {
@@ -280,7 +313,7 @@ impl Middle {
                 }
             }
             Action::Split(id, side) => self.split(id, side),
-            Action::Nothing | Action::Copy(_) => {}
+            Action::Nothing | Action::Copy(_) | Action::Open(_) | Action::Name(_) | Action::Delete(_) | Action::Change { .. } => {}
         }
     }
 
@@ -620,6 +653,25 @@ pub mod tests {
         assert_eq!(answer(&mut middle), ["/a"]);
         middle.close(vec![a]);
         assert!(question(&mut middle).is_none() && middle.panes.is_empty());
+    }
+
+    #[test]
+    fn open_files_go_where_their_folder_goes() {
+        let mut middle = with(&["srv/a.rs", "srv2/b", "srv/in/c"]);
+        type_in(&mut middle, "c");
+        middle.out();
+        assert_eq!((middle.unsaved_within("d", "/srv"), middle.unsaved_within("d", "/srv2"), middle.unsaved_within("s", "/srv")), (1, 0, 0));
+        middle.renamed("d", "/srv", "/data");
+        let path = |middle: &Middle, name: &str| middle.tab(id(middle, name)).path.clone();
+        assert_eq!((path(&middle, "a.rs"), path(&middle, "b"), path(&middle, "c")), ("/data/a.rs".into(), "/srv2/b".into(), "/data/in/c".into()));
+        assert!(matches!(middle.out()[..], [Out::Changed]));
+        middle.renamed("d", "/data/a.rs", "/data/a.py");
+        assert_eq!(middle.tab(id(&middle, "a.py")).document().expect("it is open").editor.syntax(), "py");
+        let c = id(&middle, "c");
+        middle.save_tab(c, false);
+        assert!(middle.out().iter().any(|out| matches!(out, Out::Ask(Command::Patch { path, .. }) if path == "/data/in/c")));
+        middle.deleted("d", "/data");
+        assert_eq!(names(&middle), "<b>");
     }
 
     #[test]

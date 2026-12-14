@@ -47,9 +47,50 @@ pub fn name(path: &str) -> &str {
     if name.is_empty() { path } else { name }
 }
 
+/// Whether this is somewhere in that folder, however deep.
+pub fn is_within(path: &str, folder: &str) -> bool {
+    std::iter::successors(parent(path), |path| parent(path)).any(|it| it == folder)
+}
+
+/// Where something is after `from` has become `to`, if that has anything to do with it.
+pub fn moved(path: &str, from: &str, to: &str) -> Option<String> {
+    (path == from || is_within(path, from)).then(|| format!("{to}{}", &path[from.len()..]))
+}
+
+/// Whether something in this folder can have that name.
+pub fn check_name(folder: &str, name: &str) -> Result<(), String> {
+    let separators: &[char] = if is_windows(folder) { &['/', '\\'] } else { &['/'] };
+    match name.chars().find(|it| separators.contains(it)) {
+        Some(separator) => Err(format!("A name can't have a {separator} in it")),
+        None if name == "." || name == ".." => Err(format!("{name} always means a folder that is there already")),
+        None => Ok(()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_goes_with_a_folder() {
+        for (path, from, to, now) in [
+            ("/srv/www/a", "/srv/www", "/srv/web", Some("/srv/web/a")),
+            ("/srv/www", "/srv/www", "/srv/web", Some("/srv/web")),
+            ("/srv/www2/a", "/srv/www", "/srv/web", None),
+            ("/srv", "/srv/www", "/srv/web", None),
+            ("C:\\old\\a", "C:\\old", "C:\\new", Some("C:\\new\\a")),
+        ] {
+            assert_eq!(moved(path, from, to).as_deref(), now, "{path}");
+        }
+        assert!(is_within("/a", "/") && !is_within("/", "/"));
+    }
+
+    #[test]
+    fn what_can_be_a_name() {
+        for (folder, name, is_one) in [("/", "a b.txt", true), ("/", "a/b", false), ("/", "a\\b", true), ("C:\\", "a\\b", false), ("/", "..", false), ("/", "..a", true)] {
+            assert_eq!(check_name(folder, name).is_ok(), is_one, "{name}");
+        }
+    }
 
     #[test]
     fn down_and_up_again() {

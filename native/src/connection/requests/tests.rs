@@ -420,8 +420,8 @@ fn a_protected_place_is_only_changed_when_asked_twice() {
     }
     assert_eq!(machine.files.len(), 4);
     // The agent itself would replace it now.
-    assert_eq!(change(&mut machine, rename("/etc/b"), true), failed("There is a b already"));
-    assert_eq!(change(&mut machine, rename("/etc/B"), true), failed("There is a b already"), "on some systems that is the same");
+    assert_eq!(change(&mut machine, rename("/etc/b"), true), failed("b is there already"));
+    assert_eq!(change(&mut machine, rename("/etc/B"), true), failed("b is there already"), "on some systems that is the same");
     assert_eq!(machine.files["/etc/b"], b"two");
     assert_eq!(change(&mut machine, rename("/etc/c"), true), Ok(()));
     assert_eq!(change(&mut machine, Change::Delete { path: "/etc/d".into() }, true), Ok(()));

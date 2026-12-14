@@ -80,6 +80,15 @@ impl Tab {
         Tab { machine, path, state: State::Closed, reading: None, saving: None, closes: false, dragged: None, is_dragging: false, moves: 0 }
     }
 
+    /// The file has another path now. What it is read as goes by its name.
+    pub fn moved(&mut self, path: String) {
+        self.path = path;
+        let syntax = syntax(&self.path);
+        if let Some(document) = self.document_mut() {
+            document.editor.set_syntax(&syntax);
+        }
+    }
+
     pub fn name(&self) -> &str {
         paths::name(&self.path)
     }
