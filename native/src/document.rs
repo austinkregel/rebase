@@ -567,7 +567,7 @@ impl Document {
 
     /// Only what can be saved can be edited.
     fn lock(&mut self) {
-        self.editor.set_read_only(self.not_utf8 || self.is_stale);
+        self.editor.set_read_only(self.not_utf8 || self.is_stale || self.is_without_version());
     }
 
     fn size(&self) -> u64 {
@@ -662,6 +662,12 @@ impl Document {
     /// Whether the file has bytes that are no UTF-8 text. It can't be edited then.
     pub fn is_not_utf8(&self) -> bool {
         self.not_utf8
+    }
+
+    /// An agent that doesn't name the state a file is in (before file_patch) can't change parts
+    /// of it either.
+    pub fn is_without_version(&self) -> bool {
+        self.version.is_empty()
     }
 
     /// Whether only a part of the file is in the editor.

@@ -41,6 +41,7 @@ by name and this one brings along.
 
 | In `src/` | |
 |---|---|
+| `connection/requests.rs` | reading, saving, making, renaming and deleting files on machines |
 | `machines.rs` | the machines and their figures |
 | `files.rs`, `paths.rs` | the tree, and paths on machines that can be Windows ones |
 | `layout.rs` | the columns, and what is remembered between starts |
@@ -50,9 +51,11 @@ by name and this one brings along.
 | `look.rs` | colours, letters, icons, and the buttons and fields made of them |
 | `view/` | a file for each part of the window |
 
-The server has to pass `dir_list_request` on to agents. Where one doesn't, as v0.3.1, Rebase
-says so in place of the files. Agents list at most
-5,000 names of a folder, without saying that there are more; Rebase does.
+What is asked of machines is in `src/connection/requests.rs`. Files are read and changed in
+parts ([docs/PROTOCOL-RANGED-IO.md](../docs/PROTOCOL-RANGED-IO.md)), which takes versions after
+v0.3.1 of compute-agent-server and v0.0.58 of compute-agent. With an older server Rebase says
+so, and with an older agent files can only be read. Agents list at most 5,000 names of a folder;
+Rebase says when there are more.
 
 ## Building
 

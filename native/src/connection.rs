@@ -1,35 +1,27 @@
 //! The thread that talks to the server, so the window never waits. It reports what the server
 //! says as `Event`s and takes `Command`s. It connects again by itself, however often that takes.
 
-use std::collections::HashMap;
+mod requests;
+
 use std::time::{Duration, Instant};
 
 use iced::futures::Stream;
 use iced::futures::channel::mpsc::{UnboundedSender, unbounded};
 use serde::Deserialize;
-use serde_json::json;
 use sunday_kit::account::Access;
 use sunday_kit::link::{ConnectError, Link, Mailbox, Next, Said, Sender, mailbox};
 use sunday_kit::server::Machine;
 use sunday_kit::threads::{AbortOnPanic, Backoff};
 
-use crate::files::Entry;
 use crate::machines::{Alerts, Report};
+
+pub use requests::{Answer, Change, Command, NotChanged};
+use requests::{Out, Requests};
 
 /// The longest wait between tries, in seconds. Somebody may be looking at the window.
 const LONGEST_WAIT: u64 = 8;
 /// How often to look whether the person has signed in again on Home.
 const SIGNED_IN_YET: Duration = Duration::from_secs(1);
-/// The server says at once that it passes a request on.
-const PASSED_ON_WITHIN: Duration = Duration::from_secs(5);
-/// An agent gives up on a folder after 15 seconds.
-const ANSWERED_WITHIN: Duration = Duration::from_secs(20);
-
-#[derive(Debug, Clone)]
-pub enum Command {
-    /// Ask what is in a folder. There is always one `Event::Listed` for it.
-    List { machine: String, path: String },
-}
 
 #[derive(Debug, Clone)]
 pub enum Event {
@@ -38,7 +30,8 @@ pub enum Event {
     Machines(Vec<Machine>),
     Report(String, Report),
     Alerts(String, Alerts),
-    Listed { machine: String, path: String, answer: Result<Vec<Entry>, String> },
+    /// To a `Command`.
+    Answer(Answer),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,7 +69,7 @@ pub fn start(access: &Access) -> impl Stream<Item = Event> + use<> {
         .spawn(move || {
             let _guard = AbortOnPanic;
             let (sender, commands) = mailbox();
-            let mut connection = Connection { access, commands, events, asked: HashMap::new() };
+            let mut connection = Connection { access, commands, events, requests: Requests::default() };
             connection.tell(Event::Ready(Handle(sender)));
             connection.run();
         })
@@ -88,26 +81,15 @@ struct Connection {
     access: Access,
     commands: Mailbox<Command>,
     events: UnboundedSender<Event>,
-    /// Requests without an answer, by their id.
-    asked: HashMap<String, Asked>,
+    requests: Requests,
 }
 
-struct Asked {
-    machine: String,
-    path: String,
-    passed_on: bool,
-    until: Instant,
-}
-
-/// The server's messages that matter here. The others are for its own pages.
+/// The server's messages that matter here, besides those about files. The others are for its
+/// own pages.
 enum About {
     Machines(Vec<Machine>),
     Report(String, Report),
     Alerts(String, Alerts),
-    PassedOn(String),
-    Listed { request: String, answer: Result<Vec<Entry>, String> },
-    /// The person isn't allowed to do this.
-    Forbidden(String),
     Other,
 }
 
@@ -124,25 +106,6 @@ impl About {
             client_id: String,
             data: T,
         }
-        #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase")]
-        struct PassedOn {
-            request_id: String,
-        }
-        #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase")]
-        struct Listed {
-            request_id: String,
-            entries: Option<Vec<Entry>>,
-            #[serde(default)]
-            error: String,
-        }
-        #[derive(Deserialize)]
-        struct Forbidden {
-            #[serde(default)]
-            event: String,
-            error: String,
-        }
         Ok(match said.event.as_str() {
             "client_list" => About::Machines(said.read::<Machines>()?.client_ids),
             "stats" => {
@@ -152,16 +115,6 @@ impl About {
             "alerts" => {
                 let Of { client_id, data } = said.read()?;
                 About::Alerts(client_id, data)
-            }
-            "dir_list_dispatched" => About::PassedOn(said.read::<PassedOn>()?.request_id),
-            "dir_list_response" => {
-                let Listed { request_id, entries, error } = said.read()?;
-                let answer = if error.is_empty() { Ok(entries.unwrap_or_default()) } else { Err(error) };
-                About::Listed { request: request_id, answer }
-            }
-            "error" => {
-                let Forbidden { event, error } = said.read()?;
-                if event == "dir_list_request" { About::Forbidden(error) } else { About::Other }
             }
             _ => About::Other,
         })
@@ -210,17 +163,16 @@ impl Connection {
 
     /// Nobody can be asked anything now, and nobody will answer what was asked before.
     fn refuse_until(&mut self, until: Instant) {
-        self.give_up(|_| true, "The connection was lost");
-        while let Some(Command::List { machine, path }) = self.commands.wait(until) {
-            self.tell(Event::Listed { machine, path, answer: Err("There is no connection".into()) });
+        self.lost("The connection was lost");
+        while let Some(command) = self.commands.wait(until) {
+            self.requests.ask(command, Instant::now());
+            self.lost("There is no connection");
         }
     }
 
-    fn give_up(&mut self, which: impl Fn(&Asked) -> bool, why: &str) {
-        let (over, asked) = std::mem::take(&mut self.asked).into_iter().partition(|(_, asked)| which(asked));
-        self.asked = asked;
-        for Asked { machine, path, .. } in HashMap::into_values(over) {
-            self.tell(Event::Listed { machine, path, answer: Err(why.to_owned()) });
+    fn lost(&mut self, why: &str) {
+        for answer in self.requests.lost(why) {
+            self.tell(Event::Answer(answer));
         }
     }
 
@@ -234,50 +186,62 @@ impl Connection {
     }
 
     fn turn(&mut self, link: &mut Link) -> Result<(), String> {
-        let until = self.asked.values().map(|asked| asked.until).min();
-        match link.next(&self.commands, until)? {
-            Next::Time => {
-                let now = Instant::now();
-                let host = self.access.server.host().to_owned();
-                let is_late = |asked: &Asked| asked.until <= now;
-                self.give_up(|asked| is_late(asked) && !asked.passed_on, &format!("{host} can't list folders. It needs a newer compute-agent-server."));
-                self.give_up(is_late, "The machine didn't answer in time");
+        while let Some(command) = self.commands.take() {
+            let out = self.requests.ask(command, Instant::now());
+            self.carry(link, out)?;
+        }
+        let until = self.requests.until();
+        let next = if self.requests.has_more() { link.next_or_room(&self.commands, until)? } else { Some(link.next(&self.commands, until)?) };
+        let now = Instant::now();
+        match next {
+            Some(Next::Time) => {
+                let late = self.requests.late(now, self.access.server.host());
+                self.carry(link, late)
             }
-            Next::Woken => {
-                while let Some(Command::List { machine, path }) = self.commands.take() {
-                    let id = uuid::Uuid::new_v4().to_string();
-                    link.send("dir_list_request", json!({ "clientId": machine, "requestId": id, "mode": "local", "path": path }))?;
-                    self.asked.insert(id, Asked { machine, path, passed_on: false, until: Instant::now() + PASSED_ON_WITHIN });
+            Some(Next::Woken) => Ok(()),
+            None => {
+                let more = self.requests.more(now);
+                self.carry(link, more)
+            }
+            Some(Next::Said(said)) => match self.requests.hear(&said, now) {
+                Ok(Some(out)) => self.carry(link, out),
+                Ok(None) => {
+                    match About::read(&said) {
+                        Ok(about) => self.hear(about),
+                        Err(why) => log::error!("{why}"),
+                    }
+                    Ok(())
                 }
-            }
-            Next::Said(said) => match About::read(&said) {
-                Ok(about) => self.hear(about),
                 // One message that makes no sense is no reason to do without the others.
-                Err(why) => log::error!("{why}"),
+                Err(why) => {
+                    log::error!("{why}");
+                    Ok(())
+                }
             },
+        }
+    }
+
+    fn carry(&self, link: &mut Link, out: Vec<Out>) -> Result<(), String> {
+        for it in out {
+            match it {
+                Out::Send(event, data) => link.send(event, data)?,
+                Out::Tell(answer) => self.tell(Event::Answer(answer)),
+            }
         }
         Ok(())
     }
 
     fn hear(&mut self, about: About) {
         match about {
-            About::Machines(machines) => self.tell(Event::Machines(machines)),
+            About::Machines(machines) => {
+                let there: Vec<&str> = machines.iter().filter(|machine| machine.connected).map(Machine::id).collect();
+                for answer in self.requests.gone(&there) {
+                    self.tell(Event::Answer(answer));
+                }
+                self.tell(Event::Machines(machines));
+            }
             About::Report(machine, report) => self.tell(Event::Report(machine, report)),
             About::Alerts(machine, alerts) => self.tell(Event::Alerts(machine, alerts)),
-            About::PassedOn(request) => {
-                if let Some(asked) = self.asked.get_mut(&request) {
-                    asked.passed_on = true;
-                    asked.until = Instant::now() + ANSWERED_WITHIN;
-                }
-            }
-            About::Listed { request, answer } => {
-                // Older servers send every answer to everyone.
-                if let Some(Asked { machine, path, .. }) = self.asked.remove(&request) {
-                    self.tell(Event::Listed { machine, path, answer });
-                }
-            }
-            // It doesn't say which request it was. All of them are refused for the same reason.
-            About::Forbidden(why) => self.give_up(|asked| !asked.passed_on, &format!("The server refused: {why}")),
             About::Other => {}
         }
     }
@@ -288,7 +252,7 @@ mod tests {
     use std::net::{TcpListener, TcpStream};
 
     use iced::futures::StreamExt;
-    use serde_json::Value;
+    use serde_json::{Value, json};
     use sunday_kit::account::Account;
     use sunday_kit::server::Server;
     use sunday_kit::testing::temporary_directory;
@@ -296,6 +260,8 @@ mod tests {
     use tungstenite::{Message, WebSocket};
 
     use super::*;
+    use crate::document::{Edit, Patch, Saved};
+    use crate::files::Listing;
 
     /// A server that does what the test says.
     struct Stand {
@@ -368,10 +334,10 @@ mod tests {
             }
         }
 
-        fn listed(&mut self) -> (String, Result<Vec<Entry>, String>) {
+        fn listed(&mut self) -> (String, Result<Listing, String>) {
             loop {
                 match self.next() {
-                    Event::Listed { path, answer, .. } => return (path, answer),
+                    Event::Answer(Answer::Listed { path, answer, .. }) => return (path, answer),
                     Event::State(_) => {}
                     other => panic!("{other:?}"),
                 }
@@ -423,7 +389,7 @@ mod tests {
         say(&mut socket, "dir_list_response", answer(&a, json!({ "entries": [{ "name": "x", "type": "file" }] })));
         assert_eq!(heard.listed(), ("/b".into(), Err("permission denied".into())));
         let (path, entries) = heard.listed();
-        assert_eq!((path.as_str(), entries.expect("entries").len()), ("/a", 1));
+        assert_eq!((path.as_str(), entries.expect("a listing").entries.len()), ("/a", 1));
     }
 
     #[test]
@@ -436,14 +402,14 @@ mod tests {
         let start = Instant::now();
         let (_, answer) = heard.listed();
         assert!(answer.clone().unwrap_err().contains("needs a newer compute-agent-server"), "{answer:?}");
-        assert!(start.elapsed() < PASSED_ON_WITHIN + Duration::from_secs(2));
+        assert!(start.elapsed() < Duration::from_secs(7));
         // One that was passed on has longer.
         list(&handle, "/b");
         let request = hear(&mut socket);
         say(&mut socket, "dir_list_dispatched", json!({ "requestId": request["data"]["requestId"] }));
-        std::thread::sleep(PASSED_ON_WITHIN + Duration::from_secs(1));
+        std::thread::sleep(Duration::from_secs(6));
         say(&mut socket, "dir_list_response", json!({ "requestId": request["data"]["requestId"], "entries": null }));
-        assert_eq!(heard.listed(), ("/b".into(), Ok(vec![])));
+        assert_eq!(heard.listed(), ("/b".into(), Ok(Listing::default())));
     }
 
     #[test]
@@ -456,6 +422,35 @@ mod tests {
         say(&mut socket, "error", json!({ "event": "shell_start", "error": "no" }));
         say(&mut socket, "error", json!({ "event": "dir_list_request", "error": "forbidden: admin role required" }));
         assert_eq!(heard.listed(), ("/a".into(), Err("The server refused: forbidden: admin role required".into())));
+    }
+
+    #[test]
+    fn saving_much_holds_up_nothing_else() {
+        let stand = Stand::new("much");
+        let (mut heard, handle) = Heard::new(&stand.access);
+        let mut socket = stand.accept().expect("the cookie is good");
+        let edits = vec![Edit { offset: 0, remove: 0, insert: vec![b'x'; 32 << 20] }];
+        let patch = Patch { version: "v".into(), edits, force: false };
+        handle.send(Command::Patch { id: 1, machine: "m".into(), path: "/a".into(), patch });
+        let request = hear(&mut socket)["data"]["requestId"].clone();
+        say(&mut socket, "file_patch_ready", json!({ "requestId": request }));
+        let mut events = vec![hear(&mut socket)["event"].clone()];
+        // It takes what the network holds, and then waits for this side to read.
+        std::thread::sleep(Duration::from_millis(500));
+        list(&handle, "/b");
+        while events.last().is_some_and(|event| event != "file_patch_finish") {
+            events.push(hear(&mut socket)["event"].clone());
+        }
+        assert_eq!(events.iter().filter(|event| *event == "file_patch_chunk").count(), 128);
+        let place = events.iter().position(|event| event == "dir_list_request").expect("it was asked");
+        assert!(place < 100, "{place}");
+        say(&mut socket, "file_patch_result", json!({ "requestId": request, "ok": true, "size": 5, "version": "w" }));
+        loop {
+            if let Event::Answer(answer) = heard.next() {
+                assert_eq!(answer, Answer::Patched { id: 1, answer: Ok(Saved { size: 5, version: "w".into() }) });
+                break;
+            }
+        }
     }
 
     #[test]

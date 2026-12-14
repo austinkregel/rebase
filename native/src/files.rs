@@ -7,8 +7,17 @@ use serde::{Deserialize, Serialize};
 
 use crate::paths;
 
-/// An agent stops at this many names without saying so (compute-agent, pkg/dirbrowse).
+/// An agent stops at this many names. Until v0.0.58 it didn't say so (compute-agent,
+/// pkg/dirbrowse).
 const MOST: usize = 5_000;
+
+/// What is in a folder.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Listing {
+    pub entries: Vec<Entry>,
+    /// There is more than that.
+    pub is_cut: bool,
+}
 
 /// One thing in a folder, as in `dir_list_response`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -45,6 +54,7 @@ pub struct Place {
 #[derive(Debug, Default)]
 struct Folder {
     entries: Option<Vec<Entry>>,
+    is_cut: bool,
     problem: Option<String>,
     /// It was asked for, and there is no answer yet.
     asked: bool,
@@ -101,12 +111,13 @@ impl Tree {
         wanted
     }
 
-    pub fn received(&mut self, path: &str, answer: Result<Vec<Entry>, String>) {
+    pub fn received(&mut self, path: &str, answer: Result<Listing, String>) {
         let Some(folder) = self.folders.get_mut(path) else { return };
         folder.asked = false;
         folder.is_old = false;
         (folder.entries, folder.problem) = match answer {
-            Ok(mut entries) => {
+            Ok(Listing { mut entries, is_cut }) => {
+                folder.is_cut = is_cut || entries.len() >= MOST;
                 entries.sort_by_cached_key(|entry| (entry.kind != Kind::Dir, entry.name.to_lowercase(), entry.name.clone()));
                 (Some(entries), None)
             }
@@ -183,7 +194,7 @@ impl Tree {
             rows.push(Row { depth, what: What::Problem(why) });
             return;
         }
-        let Some(entries) = folder.and_then(|folder| folder.entries.as_ref()) else {
+        let Some((entries, is_cut)) = folder.and_then(|folder| Some((folder.entries.as_ref()?, folder.is_cut))) else {
             rows.push(Row { depth, what: What::Reading });
             return;
         };
@@ -199,7 +210,7 @@ impl Tree {
                 self.add_rows(&inside, depth + 1, rows);
             }
         }
-        if entries.len() >= MOST {
+        if is_cut {
             rows.push(Row { depth, what: What::More(entries.len()) });
         }
     }
@@ -275,8 +286,8 @@ pub mod tests {
         Entry { name: name.into(), kind, size: 0, is_link: false, target: String::new() }
     }
 
-    pub fn entries(names: &[&str]) -> Vec<Entry> {
-        names.iter().map(|name| entry(name)).collect()
+    pub fn entries(names: &[&str]) -> Listing {
+        Listing { entries: names.iter().map(|name| entry(name)).collect(), is_cut: false }
     }
 
     fn tree() -> Tree {
@@ -313,7 +324,7 @@ pub mod tests {
         assert_eq!(shown(&tree), ["+etc", "-srv <", "  …", "A.txt", "b.txt"]);
         assert_eq!(tree.wanted(), ["/srv"]);
         assert!(tree.wanted().is_empty() && tree.is_reading(), "once is enough");
-        tree.received("/srv", Ok(vec![]));
+        tree.received("/srv", Ok(Listing::default()));
         assert_eq!(shown(&tree), ["+etc", "-srv <", "  (empty)", "A.txt", "b.txt"]);
         tree.press("/srv");
         assert_eq!(shown(&tree)[1], "+srv <");
@@ -373,7 +384,7 @@ pub mod tests {
         tree.go("/srv/www".into());
         assert_eq!(tree.wanted(), ["/srv/www"]);
         // Something for a folder that nobody knows is no harm.
-        tree.received("/nowhere", Ok(vec![]));
+        tree.received("/nowhere", Ok(Listing::default()));
     }
 
     #[test]
@@ -414,13 +425,20 @@ pub mod tests {
     }
 
     #[test]
-    fn a_folder_that_may_have_been_cut_short_says_so() {
+    fn a_folder_that_was_cut_short_says_so() {
         let mut tree = tree();
-        tree.read_again();
-        tree.wanted();
+        let mut last = |names: &[&str], is_cut| {
+            tree.read_again();
+            tree.wanted();
+            tree.received("/", Ok(Listing { is_cut, ..entries(names) }));
+            shown(&tree).last().cloned()
+        };
+        assert_eq!(last(&["a", "b"], true).as_deref(), Some("(2)"));
+        assert_eq!(last(&["a", "b"], false).as_deref(), Some("b"));
+        // Older agents don't say it.
         let names: Vec<String> = (0..MOST).map(|i| format!("{i:04}")).collect();
-        tree.received("/", Ok(names.iter().map(|name| entry(name)).collect()));
-        assert_eq!(shown(&tree).last().map(String::as_str), Some("(5000)"));
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        assert_eq!(last(&names, false).as_deref(), Some("(5000)"));
     }
 
     #[test]

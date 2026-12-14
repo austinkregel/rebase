@@ -10,7 +10,7 @@ pub struct Read {
     pub bytes: Vec<u8>,
     /// The size of the whole file at that time.
     pub size: u64,
-    /// Another one after every change of the file.
+    /// Another one after every change of the file. Empty from an agent that is too old.
     pub version: String,
 }
 

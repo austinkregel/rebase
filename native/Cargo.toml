@@ -22,6 +22,7 @@ software = ["iced/tiny-skia"]
 sunday-kit = { path = "../../buildroot/sunday/ui/kit" }
 iced = { version = "0.14", default-features = false, features = ["wayland", "crisp", "svg", "smol", "advanced", "canvas"] }
 iced-code-editor = { version = "=0.7.1", default-features = false, features = ["two-face"] }
+base64 = "0.23"
 env_logger = "0.11"
 log = "0.4"
 serde = { version = "1.0", features = ["derive"] }

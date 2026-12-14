@@ -152,6 +152,17 @@ fn one_line(size: u64) -> File {
 }
 
 #[test]
+fn a_file_without_a_version_can_only_be_read() {
+    let _keyboard = keyboard();
+    let read = Read { bytes: b"one\ntwo".to_vec(), size: 7, version: String::new() };
+    let mut document = Document::open(read, "txt").expect("text");
+    focus(&mut document.editor);
+    let _ = document.update(&Message::Paste("new".into()));
+    assert!(document.is_without_version() && !document.is_modified());
+    assert_eq!(lines_of(&document), ["one", "two"]);
+}
+
+#[test]
 fn a_small_file_is_whole_and_can_be_edited() {
     let mut document = File(b"one\ntwo\n".to_vec()).open("txt");
     assert!(!document.is_in_parts() && !document.editor.read_only());

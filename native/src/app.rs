@@ -8,7 +8,7 @@ use iced::{Subscription, Task, event};
 use sunday_kit::account::Access;
 use sunday_kit::console;
 
-use crate::connection::{self, Command, Event, Handle, State};
+use crate::connection::{self, Answer, Command, Event, Handle, State};
 use crate::files::{Place, Towards, Tree};
 use crate::input::{self, Key};
 use crate::layout::{Layout, Side};
@@ -251,12 +251,13 @@ impl App {
             Event::Report(machine, report) => self.machines.report(machine, report),
             Event::Alerts(machine, alerts) => self.machines.alert(machine, alerts),
             // What is known stays on the screen, and it is read again when the machine is back.
-            Event::Listed { machine, answer: Err(_), .. } if !self.there.contains(&machine) => {}
-            Event::Listed { machine, path, answer } => {
+            Event::Answer(Answer::Listed { machine, answer: Err(_), .. }) if !self.there.contains(&machine) => {}
+            Event::Answer(Answer::Listed { machine, path, answer }) => {
                 if let Some(tree) = self.trees.get_mut(&machine) {
                     tree.received(&path, answer);
                 }
             }
+            Event::Answer(other) => unreachable!("nobody asked: {other:?}"),
         }
         self.ask();
     }
@@ -494,7 +495,11 @@ pub mod tests {
     }
 
     fn asked(mailbox: &Mailbox<Command>) -> Vec<String> {
-        std::iter::from_fn(|| mailbox.take()).map(|Command::List { machine, path }| format!("{machine}:{path}")).collect()
+        let path = |command| match command {
+            Command::List { machine, path } => format!("{machine}:{path}"),
+            other => panic!("{other:?}"),
+        };
+        std::iter::from_fn(|| mailbox.take()).map(path).collect()
     }
 
     fn key(app: &mut App, key: Key) {
@@ -502,7 +507,7 @@ pub mod tests {
     }
 
     fn listed(app: &mut App, path: &str, names: &[&str]) {
-        hear(app, Event::Listed { machine: "d".into(), path: path.into(), answer: Ok(entries(names)) });
+        hear(app, Event::Answer(Answer::Listed { machine: "d".into(), path: path.into(), answer: Ok(entries(names)) }));
     }
 
     #[test]
@@ -553,7 +558,7 @@ pub mod tests {
         let _ = app.update(Message::Entry("/srv".into()));
         asked(&mailbox);
         hear(&mut app, Event::State(State::Lost("gone".into())));
-        hear(&mut app, Event::Listed { machine: "d".into(), path: "/srv".into(), answer: Err("The connection was lost".into()) });
+        hear(&mut app, Event::Answer(Answer::Listed { machine: "d".into(), path: "/srv".into(), answer: Err("The connection was lost".into()) }));
         assert!(!app.is_there());
         assert_eq!(app.tree().expect("its tree").rows().len(), 2);
         assert_eq!(asked(&mailbox).len(), 0);
@@ -624,7 +629,7 @@ pub mod tests {
         }
         key(&mut app, Key::Enter);
         assert_eq!((app.machine(), asked(&mailbox)), (Some("s"), vec!["s:/".to_owned()]));
-        hear(&mut app, Event::Listed { machine: "s".into(), path: "/".into(), answer: Ok(entries(&["srv/"])) });
+        hear(&mut app, Event::Answer(Answer::Listed { machine: "s".into(), path: "/".into(), answer: Ok(entries(&["srv/"])) }));
         let order = [Control::Fold(Side::Files), Control::Refresh, Control::Path, Control::Tree, Control::Fold(Side::Tools)];
         assert_eq!(order.map(|_| tab(&mut app, false)), order);
         assert_eq!(tab(&mut app, true), Control::Tree);
