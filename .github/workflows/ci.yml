@@ -60,3 +60,55 @@ jobs:
           # --remap-path-prefix in RUSTFLAGS, so the two would thrash a shared key.
           key: ci
       - run: cargo test --workspace
+
+  # The native version for Sunday (native/README.md). Its own job, because it is a workspace
+  # of its own with a newer Rust, and is built together with two other repositories.
+  native:
+    name: Native version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    # Our copy of the editor is in a private repository for now. Pull requests from forks
+    # don't get the key to it, so for those this job is shown as skipped.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    defaults:
+      run:
+        working-directory: rebase/native
+    steps:
+      # All three lie where native/Cargo.toml looks for them
+      - uses: actions/checkout@v4
+        with:
+          path: rebase
+      - uses: actions/checkout@v4
+        with:
+          repository: austinkregel/Sunday
+          ref: main
+          path: buildroot/sunday
+      - uses: actions/checkout@v4
+        with:
+          repository: austinkregel/iced-code-editor
+          ref: trial
+          ssh-key: ${{ secrets.ICED_CODE_EDITOR_KEY }}
+          persist-credentials: false
+          path: iced-code-editor
+
+      - name: Install the libraries for windows
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libwayland-dev libxkbcommon-dev
+
+      - name: Install the Rust that .tool-versions names
+        run: |
+          version=$(sed -n 's/^rust //p' .tool-versions)
+          test -n "$version"
+          rustup toolchain install "$version" --profile minimal --component clippy
+          rustup default "$version"
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: rebase/native
+          key: native
+
+      - run: cargo test --features software --locked
+      - run: cargo clippy --all-targets --features software --locked -- -D warnings
+      # What the device runs draws with the GPU
+      - run: cargo check --features gpu --locked

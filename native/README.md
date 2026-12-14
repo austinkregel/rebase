@@ -239,9 +239,10 @@ Rebase says when there are more.
 ## Building
 
 It is built with `sunday-kit`, the library that Sunday's programs share: the connection to
-the server, the sign-in, terminals and the keyboard's ring. That isn't published. `Cargo.toml` expects Sunday
-in `../../buildroot/sunday`, seen from this folder, and our copy of the editor, on its branch
-`trial`, in `../../iced-code-editor`.
+the server, the sign-in, terminals and the keyboard's ring. `Cargo.toml` expects
+[Sunday](https://github.com/austinkregel/Sunday) in `../../buildroot/sunday`, seen from this folder,
+and our copy of the editor, on its branch `trial`, in `../../iced-code-editor`. That copy isn't
+public yet ([docs/editor.md](docs/editor.md)), so for now only we can build this.
 
 Exactly one renderer is built in, as in Sunday: `gpu` (wgpu) or `software` (tiny-skia).
 
@@ -251,6 +252,9 @@ mkdir -p target/state
 SUNDAY_SERVER_URL=https://machines.example.com STATE_DIRECTORY=$PWD/target/state \
     SUNDAY_UI_SCALE=1 RUST_LOG=info cargo run --features software
 ```
+
+GitHub runs the tests, clippy, whose warnings count as errors there, and a check that the version
+for the device compiles, with the newest Sunday and editor (`.github/workflows/ci.yml`).
 
 Rebase doesn't sign in itself. It uses the sign-in that Sunday's Home has left in the state
 directory (`account.json`), and says so when there is none. The Home button needs Sunday's
