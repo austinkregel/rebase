@@ -6,7 +6,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
 
 use rebase::document::{Document, HEAD, Piece, Read, WHOLE};
-use rebase::tabs;
+use rebase::{tabs, viewers};
 
 #[derive(Debug, Clone)]
 pub struct Source {
@@ -24,7 +24,10 @@ impl Source {
         if start.size <= WHOLE && start.size > HEAD {
             start = self.read(&[Piece::File(0..WHOLE)])?;
         }
-        Document::open(start, &tabs::syntax(&self.path.to_string_lossy())).map_err(|e| format!("{}: {e}", self.path.display()))
+        if viewers::is_binary(&start.bytes) {
+            return Err(format!("{}: this is not a text file", self.path.display()));
+        }
+        Ok(Document::open(start, &tabs::syntax(&self.path.to_string_lossy())))
     }
 
     /// Reads some pieces of the file, and puts the new ones where they belong.

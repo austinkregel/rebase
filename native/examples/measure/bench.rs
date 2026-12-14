@@ -261,7 +261,7 @@ impl Bench {
     }
 
     fn picture(&mut self) -> Vec<u8> {
-        self.renderer.screenshot(SCREEN, SCALE, look::theme().palette().background)
+        Headless::screenshot(&mut self.renderer, SCREEN, SCALE, look::theme().palette().background)
     }
 
     fn jump(&mut self, name: &str, key: Named) -> Result<()> {
@@ -303,7 +303,7 @@ pub fn run(path: &Path) -> Result<()> {
 
     let read = Source { path: path.into() }.read(&[Piece::File(0..text.len() as u64)])?;
     let start = Instant::now();
-    let document = Document::open(read, &tabs::syntax(&path.to_string_lossy()))?;
+    let document = Document::open(read, &tabs::syntax(&path.to_string_lossy()));
     let opened = start.elapsed();
     println!("{}: {} bytes, {lines} lines, {}", path.display(), text.len(), document.editor.syntax_name());
 

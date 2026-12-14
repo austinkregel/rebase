@@ -4,6 +4,7 @@
 
 use std::sync::Once;
 
+use iced::advanced::widget::Id;
 use iced::font::Weight;
 use iced::border::Radius;
 use iced::widget::text::{IntoFragment, LineHeight, Wrapping};
@@ -92,6 +93,7 @@ pub mod icon {
     icons! {
         ADD = "plus" BOTTOM = "chevron-double-down" CLEAR = "trash" PREVIOUS = "chevron-up" NEW_TERMINAL = "terminal"
         NEW_FILE = "document-plus" NEW_FOLDER = "folder-plus"
+        PREVIEW = "eye" SOURCE = "code" PICTURE = "photo" LARGER = "arrows-out" SMALLER = "arrows-in"
         AGAIN = "arrow-path" UP = "arrow-up" CHARGING = "bolt" OPEN = "chevron-down" CLOSED = "chevron-right" CLOSE = "close"
         BRANCH = "branch" EDIT = "pencil-square" PROJECT = "viewfinder-circle" PROJECTS = "beaker"
         FILE = "document" FILES = "files" FOLD_LEFT = "fold-left" FOLD_RIGHT = "fold-right" FOLDER = "folder"
@@ -180,7 +182,7 @@ pub fn words<'a>(content: impl IntoFragment<'a>, style: Type, color: Color) -> T
 }
 
 /// How wide a letter is for each pixel of its size. They are all the same.
-const LETTER: f32 = 0.6;
+pub const LETTER: f32 = 0.6;
 
 /// How wide words are on one line.
 pub fn width(content: &str, style: Type) -> f32 {
@@ -195,6 +197,15 @@ pub fn fitted(content: &str, style: Type, room: f32) -> String {
         return content.to_owned();
     }
     content.chars().take(fits.saturating_sub(1)).chain(std::iter::once('…')).collect()
+}
+
+/// The same for a path, of which the end says the most.
+pub fn fitted_path(content: &str, style: Type, room: f32) -> String {
+    let (fits, count) = ((room / (style.size * LETTER) + 0.1) as usize, content.chars().count());
+    if count <= fits {
+        return content.to_owned();
+    }
+    std::iter::once('…').chain(content.chars().skip(count + 1 - fits.max(1))).collect()
 }
 
 /// Words on one line. What doesn't fit is cut off.
@@ -382,20 +393,35 @@ pub fn entry<'a, M: Clone + 'a>(id: &'static str, hint: &str, value: &str, style
 pub const BAR: f32 = 10.0;
 
 /// Something that may be more than fits. The bar shows only when it is.
-pub fn scrolling<'a, M: 'a>(id: &'static str, content: impl Into<Element<'a, M>>) -> scrollable::Scrollable<'a, M> {
-    let bar = scrollable::Scrollbar::new().width(BAR).scroller_width(BAR);
-    scrollable(content).id(id).direction(scrollable::Direction::Vertical(bar)).style(|theme, status| {
-        let is_held = match status {
-            scrollable::Status::Hovered { is_vertical_scrollbar_hovered: it, .. } => it,
-            scrollable::Status::Dragged { is_vertical_scrollbar_dragged: it, .. } => it,
-            scrollable::Status::Active { .. } => false,
+pub fn scrolling<'a, M: 'a>(id: impl Into<Id>, content: impl Into<Element<'a, M>>) -> scrollable::Scrollable<'a, M> {
+    scrolled(content, scrollable::Direction::Vertical(bar())).id(id)
+}
+
+/// Something that may be wider than there is room for.
+pub fn sideways<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> scrollable::Scrollable<'a, M> {
+    scrolled(content, scrollable::Direction::Horizontal(bar())).width(Length::Fill)
+}
+
+pub fn bar() -> scrollable::Scrollbar {
+    scrollable::Scrollbar::new().width(BAR).scroller_width(BAR)
+}
+
+fn scrolled<'a, M: 'a>(content: impl Into<Element<'a, M>>, direction: scrollable::Direction) -> scrollable::Scrollable<'a, M> {
+    scrollable(content).direction(direction).style(|theme, status| {
+        let (is_vertical_held, is_horizontal_held) = match status {
+            scrollable::Status::Hovered { is_vertical_scrollbar_hovered: vertical, is_horizontal_scrollbar_hovered: horizontal, .. } => (vertical, horizontal),
+            scrollable::Status::Dragged { is_vertical_scrollbar_dragged: vertical, is_horizontal_scrollbar_dragged: horizontal, .. } => (vertical, horizontal),
+            scrollable::Status::Active { .. } => (false, false),
         };
         let mut style = scrollable::default(theme, status);
-        style.vertical_rail.background = None;
-        style.vertical_rail.scroller = scrollable::Scroller {
-            background: if is_held { SUBTLE } else { ACTIVE }.into(),
-            border: Border { radius: (BAR / 2.0).into(), ..Border::default() },
-        };
+        for (rail, is_held) in [(&mut style.vertical_rail, is_vertical_held), (&mut style.horizontal_rail, is_horizontal_held)] {
+            rail.background = None;
+            rail.scroller = scrollable::Scroller {
+                background: if is_held { SUBTLE } else { ACTIVE }.into(),
+                border: Border { radius: (BAR / 2.0).into(), ..Border::default() },
+            };
+        }
+        style.gap = None;
         style
     })
 }
@@ -436,6 +462,22 @@ pub fn toggle<'a, M: Clone + 'a>(label: &'a str, does: &'a str, is_on: bool, mes
     hint(control, does)
 }
 
+/// A size as a person would say it.
+pub fn bytes(count: u64) -> String {
+    const UNITS: [&str; 5] = ["KB", "MB", "GB", "TB", "PB"];
+    if count < 1000 {
+        return if count == 1 { "1 byte".into() } else { format!("{count} bytes") };
+    }
+    let mut value = count as f64 / 1000.0;
+    let mut unit = 0;
+    // 999.95 would be written as 1000.0.
+    while value >= 999.95 && unit + 1 < UNITS.len() {
+        value /= 1000.0;
+        unit += 1;
+    }
+    format!("{value:.1} {}", UNITS[unit])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -444,6 +486,25 @@ mod tests {
     fn names_are_shortened_to_their_room() {
         for (name, room, shown) in [("large.php", 67.5, "large.php"), ("large.php", 60.0, "large.p…"), ("日本語.txt", 30.0, "日本語…"), ("a", 0.0, "…")] {
             assert_eq!(fitted(name, BODY, room), shown);
+        }
+        for (room, shown) in [(62.4, "src/a.rs"), (54.6, "…c/a.rs"), (0.0, "…")] {
+            assert_eq!(fitted_path("src/a.rs", BODY, room), shown);
+        }
+    }
+
+    #[test]
+    fn sizes_read_well() {
+        for (count, words) in [
+            (0, "0 bytes"),
+            (1, "1 byte"),
+            (999, "999 bytes"),
+            (1_000, "1.0 KB"),
+            (999_949, "999.9 KB"),
+            (999_950, "1.0 MB"),
+            (2_345_678_901, "2.3 GB"),
+            (u64::MAX, "18446.7 PB"),
+        ] {
+            assert_eq!(bytes(count), words);
         }
     }
 }

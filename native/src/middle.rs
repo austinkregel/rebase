@@ -6,6 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
+use iced::advanced::widget::Id;
 use iced::futures::channel::oneshot;
 use iced::widget::pane_grid::{Direction, ResizeEvent};
 use iced::{Point, Rectangle, Size, Task, clipboard};
@@ -14,14 +15,18 @@ use iced_code_editor::Message as EditorMessage;
 use serde::{Deserialize, Serialize};
 use sunday_kit::terminal::{self, Happening, Wish};
 
+use crate::around::{self, Scroll};
 use crate::bar::Moved;
 use crate::connection::{Answer, Command};
+use crate::files::Towards;
 use crate::front::{Action, Item, Kind, Menu, Question};
 use crate::look;
 use crate::panes::{Pane, Panes, Place, Saved, TabId};
 use crate::paths;
 use crate::tabs::{Act, Notice, Tab, is_click};
 use crate::terminals::{Start, Terminal, Wants};
+use crate::viewers::markdown::{self, Target};
+use crate::viewers::{Job, Made, Said, Viewer};
 
 /// After this long without moving the scrollbar, the text there is read.
 const PAUSE: Duration = Duration::from_millis(150);
@@ -76,6 +81,21 @@ pub enum Message {
     /// Whether capitals matter.
     FindExactly(bool),
     FindNoMore,
+    /// Something about a file that isn't shown as text.
+    Viewer(TabId, Said),
+    /// The text, or what it says.
+    Turn(TabId),
+    Link(TabId, String),
+}
+
+/// What scrolls in a tab.
+pub fn scrolled(id: TabId) -> Id {
+    Id::from(format!("tab {}", id.0))
+}
+
+/// A heading in a tab.
+pub fn heading(id: TabId, anchor: &str) -> Id {
+    Id::from(format!("tab {} #{anchor}", id.0))
 }
 
 /// What the rest of the window has to do.
@@ -453,9 +473,12 @@ impl Middle {
                 if is_click(&message) {
                     self.panes.show(id);
                     self.focus();
+                    if let Some(tab) = self.tabs.get_mut(&id) {
+                        tab.clicked();
+                    }
                 }
                 // It can still come from a text that was closed.
-                let Some(document) = self.tabs.get_mut(&id).and_then(Tab::document_mut) else { return Task::none() };
+                let Some(document) = self.tabs.get_mut(&id).and_then(Tab::text_mut) else { return Task::none() };
                 return document.update(&message).map(move |message| Message::Editor(id, message));
             }
             Message::Hold(id) => {
@@ -601,8 +624,72 @@ impl Middle {
                 self.out.push(Out::Find);
             }
             Message::FindNoMore => self.find_no_more(),
+            Message::Viewer(id, said) => {
+                // A press on something in there is one in its part, too.
+                if matches!(said, Said::Choose(_) | Said::Whole(_)) {
+                    self.show(id);
+                }
+                if let Some(viewer) = self.tabs.get_mut(&id).and_then(Tab::viewer_mut) {
+                    viewer.update(said);
+                }
+            }
+            Message::Turn(id) => self.turn_over(id),
+            Message::Link(id, link) => return self.follow(id, &link),
         }
         Task::none()
+    }
+
+    /// Shows the text of a file, or what that says.
+    pub fn turn_over(&mut self, id: TabId) {
+        let Some(tab) = self.tabs.get_mut(&id) else { return };
+        tab.turn();
+        // Another text or none has the keyboard now.
+        tab.lose_keys();
+        self.typing = self.typing.filter(|typing| *typing != id);
+        // A text that shows again has to be scrolled to its place again.
+        self.places.retain(|(_, shown)| *shown != id);
+        self.show(id);
+    }
+
+    fn follow(&mut self, id: TabId, link: &str) -> Task<Message> {
+        let Some(tab) = self.tabs.get(&id) else { return Task::none() };
+        match markdown::target(link, &tab.path) {
+            Target::Heading(anchor) => return around::scroll_to(scrolled(id), heading(id, &anchor)),
+            Target::File(path) => {
+                let machine = tab.machine.clone();
+                self.panes.show(id);
+                self.open(&machine, &path);
+            }
+            Target::Elsewhere(address) => {
+                let answers = vec![("Cancel".to_owned(), Kind::Plain, Action::Nothing), ("Copy".to_owned(), Kind::Main, Action::Copy(address.clone()))];
+                let says = format!("{address}\n\nRebase can't open it, but another program can.");
+                self.out.push(Out::Question(Question { asks: "Copy this address?".into(), says, field: None, answers, chosen: 1 }));
+            }
+        }
+        Task::none()
+    }
+
+    /// An arrow key, where no text has the keyboard.
+    pub fn step(&mut self, towards: Towards) -> Task<Message> {
+        const LINE: f32 = 40.0;
+        let Some((id, tab)) = self.panes.shown().and_then(|id| Some((id, self.tabs.get_mut(&id)?))) else { return Task::none() };
+        if tab.step(towards) {
+            let row = tab.viewer().and_then(Viewer::row);
+            return row.map_or_else(Task::none, |(top, height)| around::scroll(scrolled(id), Scroll::To { top, height }));
+        }
+        let to = match towards {
+            Towards::Up => Scroll::By(-LINE),
+            Towards::Down => Scroll::By(LINE),
+            Towards::First => Scroll::Start,
+            Towards::Last => Scroll::End,
+            Towards::In | Towards::Out => return Task::none(),
+        };
+        around::scroll(scrolled(id), to)
+    }
+
+    pub fn page(&mut self, back: bool) -> Task<Message> {
+        let Some((id, tab)) = self.panes.shown().and_then(|id| Some((id, self.tabs.get_mut(&id)?))) else { return Task::none() };
+        if tab.page(back) { Task::none() } else { around::scroll(scrolled(id), Scroll::Page { back }) }
     }
 
     /// Opens the field to look for something in a terminal. There is one for all of them.
@@ -737,10 +824,8 @@ impl Middle {
         for id in ids {
             self.panes.close(*id);
             self.others.values_mut().for_each(|panes| panes.close(*id));
-            if let Some(mut tab) = self.tabs.remove(id)
-                && let Some(document) = tab.document_mut()
-            {
-                document.editor.lose_focus();
+            if let Some(mut tab) = self.tabs.remove(id) {
+                tab.lose_keys();
             }
             if let Some(it) = self.terminals.remove(id) {
                 self.end(it);
@@ -824,28 +909,54 @@ impl Middle {
         let places = self.panes.visible();
         for (pane, id) in &places {
             if !self.places.contains(&(*pane, *id))
-                && let Some(document) = self.tabs.get(id).and_then(Tab::document)
+                && let Some(document) = self.tabs.get(id).and_then(Tab::text)
             {
                 document.editor.restore_scroll();
             }
         }
         self.places = places;
         let can_type = |id: &TabId| match self.content(*id) {
-            Content::File(tab) => tab.document().is_some(),
+            Content::File(tab) => tab.takes_keys(),
             Content::Terminal(it) => it.screen().is_some(),
         };
         let typing = self.panes.shown().filter(|id| has_keyboard && can_type(id));
+        let work = self.work();
         if typing == self.typing {
-            return Task::none();
+            return work;
         }
-        if let Some(document) = self.typing.and_then(|id| self.tabs.get_mut(&id)).and_then(Tab::document_mut) {
-            document.editor.lose_focus();
+        if let Some(tab) = self.typing.and_then(|id| self.tabs.get_mut(&id)) {
+            tab.lose_keys();
         }
         self.typing = typing;
-        let Some((id, document)) = typing.and_then(|id| Some((id, self.tabs.get_mut(&id)?.document_mut()?))) else { return Task::none() };
+        let Some((id, document)) = typing.and_then(|id| Some((id, self.tabs.get_mut(&id)?.text_mut()?))) else { return work };
         document.editor.request_focus();
-        document.update(&EditorMessage::CanvasFocusGained).map(move |message| Message::Editor(id, message))
+        let focused = document.update(&EditorMessage::CanvasFocusGained).map(move |message| Message::Editor(id, message));
+        Task::batch([work, focused])
     }
+
+    /// What files that show have to be decoded or drawn, beside the window's own thread.
+    fn work(&mut self) -> Task<Message> {
+        let mut tasks = Vec::new();
+        for (_, id) in self.panes.visible() {
+            if let Some(viewer) = self.tabs.get_mut(&id).and_then(Tab::viewer_mut)
+                && let Some(job) = viewer.work()
+            {
+                let number = viewer.number;
+                tasks.push(Task::perform(aside(job), move |made| Message::Viewer(id, Said::Made(number, made))));
+            }
+        }
+        Task::batch(tasks)
+    }
+}
+
+/// Does work in a thread of its own.
+async fn aside(job: Job) -> Made {
+    let (sender, receiver) = oneshot::channel();
+    std::thread::spawn(move || {
+        // Nobody waits for it any more if this fails.
+        let _ = sender.send(job());
+    });
+    receiver.await.expect("a job always has a result, also when what it uses breaks")
 }
 
 /// What the right button offers in a terminal that shows something.
@@ -880,7 +991,7 @@ pub mod tests {
     use iced::widget::pane_grid::Split;
 
     use super::*;
-    use crate::document::{NotSaved, Saved as Written};
+    use crate::document::{NotSaved, Read, Saved as Written};
     use crate::tabs::tests::{change, read};
 
     fn there() -> BTreeSet<String> {
@@ -1126,6 +1237,60 @@ pub mod tests {
         assert!(middle.is_typing());
         let c = id(&middle, "c");
         middle.close(vec![c]);
+        assert!(!middle.is_typing());
+    }
+
+    /// Opens a file that has these bytes.
+    fn open(middle: &mut Middle, name: &str, bytes: &[u8]) -> TabId {
+        middle.open("d", &format!("/{name}"));
+        for _ in 0..3 {
+            middle.ask(&there());
+            for out in middle.out() {
+                let Out::Ask(Command::Read { id, .. }) = out else { continue };
+                middle.hear(Answer::Read { id, answer: Ok(Read { bytes: bytes.to_vec(), size: bytes.len() as u64, version: "v".into() }) });
+            }
+        }
+        id(middle, crate::paths::name(name))
+    }
+
+    #[test]
+    fn links_lead_to_files_and_addresses() {
+        let mut middle = Middle::default();
+        let notes = open(&mut middle, "docs/notes.md", b"# A\n");
+        let link = |middle: &mut Middle, to: &str| drop(middle.update(Message::Link(notes, to.into())));
+        link(&mut middle, "../src/b.rs");
+        assert_eq!((names(&middle).as_str(), answer(&mut middle)), ("notes.md <b.rs>", vec!["/src/b.rs".to_owned()]));
+        link(&mut middle, "#a");
+        assert!(question(&mut middle).is_none());
+        link(&mut middle, "https://example.org/");
+        let asked = question(&mut middle).expect("a question");
+        assert_eq!(asked.answers[1].2, Action::Copy("https://example.org/".into()));
+    }
+
+    #[test]
+    fn the_keyboard_is_for_a_text_only_while_one_shows() {
+        let mut middle = Middle::default();
+        let notes = open(&mut middle, "notes.md", b"# A\n");
+        let _ = middle.settle(true);
+        assert!(!middle.is_typing());
+        let _ = middle.update(Message::Turn(notes));
+        let _ = middle.settle(true);
+        assert!(middle.is_typing());
+        let _ = middle.update(Message::Turn(notes));
+        assert!(!middle.is_typing());
+        let _ = middle.settle(true);
+        assert!(!middle.is_typing() && !middle.tabs[&notes].document().expect("it is open").editor.is_focused());
+        // In an archive the arrow keys are for the list, until somebody clicks into the text.
+        let file = crate::viewers::archive::tests::file(&[("a", Some(b"1")), ("b", Some(b"2"))]);
+        let zip = open(&mut middle, "c.zip", &file);
+        let _ = middle.step(Towards::Down);
+        let _ = middle.settle(true);
+        assert!(middle.tabs[&zip].text().is_some_and(|text| text.editor.content() == "1") && !middle.is_typing());
+        let _ = middle.update(Message::Editor(zip, EditorMessage::MouseClick(Point::ORIGIN)));
+        let _ = middle.settle(true);
+        assert!(middle.is_typing());
+        let _ = middle.update(Message::Viewer(zip, Said::Choose(1)));
+        let _ = middle.settle(true);
         assert!(!middle.is_typing());
     }
 

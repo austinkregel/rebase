@@ -15,6 +15,8 @@ pub enum Key {
     /// Enter or Space.
     Enter,
     Towards(Towards),
+    /// As far as there is room for.
+    Page { back: bool },
     Escape,
     /// What can be done with what the keyboard is on.
     Menu,
@@ -39,6 +41,8 @@ pub enum Shortcut {
     /// Look for something in a terminal, or clear it.
     Find,
     Clear,
+    /// Between a text and what it says.
+    Preview,
 }
 
 /// Whether a terminal that has the keyboard gives a shortcut away. Programs there have a use
@@ -78,6 +82,7 @@ fn shortcut(key: &keyboard::Key, modifiers: Modifiers) -> Option<(Shortcut, Reac
             ("\\", false) => usual(Shortcut::Split(Direction::Right)),
             ("\\" | "|", true) => always(Shortcut::Split(Direction::Down)),
             ("`", false) => always(Shortcut::Terminal),
+            ("v", true) => usual(Shortcut::Preview),
             ("f", true) => always(Shortcut::Find),
             ("k", true) => always(Shortcut::Clear),
             _ => None,
@@ -120,6 +125,8 @@ pub fn read(event: Event, status: event::Status, _: window::Id) -> Option<Messag
                 Named::Delete if !repeat && modifiers.is_empty() => Key::Delete,
                 Named::ArrowRight => Key::Towards(Towards::In),
                 Named::ArrowLeft => Key::Towards(Towards::Out),
+                Named::PageUp => Key::Page { back: true },
+                Named::PageDown => Key::Page { back: false },
                 Named::Home => Key::Towards(Towards::First),
                 Named::End => Key::Towards(Towards::Last),
                 _ => return None,
@@ -171,6 +178,7 @@ mod tests {
             (letter("s"), none, None),
             (letter("s"), ctrl | Modifiers::ALT, None),
             (letter("e"), ctrl | shift, None),
+            (letter("V"), ctrl | shift, Some(Shortcut::Preview)),
             (letter("\\"), ctrl, Some(Shortcut::Split(Direction::Right))),
             (letter("\\"), ctrl | shift, Some(Shortcut::Split(Direction::Down))),
             (named(Named::Tab), none, None),
@@ -191,6 +199,7 @@ mod tests {
             (named(Named::Tab), ctrl, true),
             (letter("W"), ctrl | shift, true),
             (letter("C"), ctrl | shift, false),
+            (letter("V"), ctrl | shift, false),
         ] {
             assert_eq!(is_kept_from_terminals(&key, modifiers), is_kept, "{key:?} {modifiers:?}");
         }

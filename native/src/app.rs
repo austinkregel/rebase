@@ -1120,7 +1120,7 @@ impl App {
                 Key::Towards(towards) => front.step(towards),
                 Key::Escape => self.front = None,
                 Key::Enter => return front.chosen().map_or_else(Task::none, |action| self.act(action)),
-                Key::Menu | Key::Rename | Key::Delete => {}
+                Key::Page { .. } | Key::Menu | Key::Rename | Key::Delete => {}
             }
             return Task::none();
         }
@@ -1168,6 +1168,7 @@ impl App {
                 Some(Control::Tree) if self.layout.part == Part::Projects => self.step_projects(towards),
                 Some(Control::Tree) => self.change_tree(|tree| tree.step(towards)),
                 Some(Control::Machines) => return self.step_machines(towards),
+                Some(Control::Text) => return self.middle.step(towards).map(Message::Middle),
                 // From the field into what it found.
                 Some(Control::Search) if towards == Towards::Down && self.machine_at().is_some() => self.focus = Some(Control::Machines),
                 Some(Control::Find) if matches!(towards, Towards::Up | Towards::Down) => {
@@ -1175,6 +1176,8 @@ impl App {
                 }
                 _ => {}
             },
+            Key::Page { back } if self.focus == Some(Control::Text) => return self.middle.page(back).map(Message::Middle),
+            Key::Page { .. } => {}
             Key::Escape => match self.focus {
                 Some(Control::Find) => self.middle.find_no_more(),
                 Some(Control::Search) => self.search.clear(),
@@ -1217,10 +1220,11 @@ impl App {
                 }
             }
             (Shortcut::Save, Some(id)) => self.middle.save_tab(id, false),
+            (Shortcut::Preview, Some(id)) => self.middle.turn_over(id),
             (Shortcut::Close, Some(id)) => self.middle.close(vec![id]),
             (Shortcut::Turn { back }, Some(_)) => self.middle.turn(back),
             (Shortcut::Split(side), Some(id)) => self.middle.split(id, side),
-            (Shortcut::Save | Shortcut::Close | Shortcut::Turn { .. } | Shortcut::Split(_), None) => {}
+            (Shortcut::Save | Shortcut::Preview | Shortcut::Close | Shortcut::Turn { .. } | Shortcut::Split(_), None) => {}
             (Shortcut::Fold(side), _) => self.fold(side),
             (Shortcut::Region { back }, _) => return self.next_region(back),
         }

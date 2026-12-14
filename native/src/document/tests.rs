@@ -28,7 +28,7 @@ impl File {
 
     fn open(&self, syntax: &str) -> Document {
         let start = if self.0.len() as u64 <= WHOLE { WHOLE } else { HEAD };
-        let mut document = Document::open(self.start(start), syntax).expect("text");
+        let mut document = Document::open(self.start(start), syntax);
         self.serve(&mut document);
         document
     }
@@ -155,7 +155,7 @@ fn one_line(size: u64) -> File {
 fn a_file_without_a_version_can_only_be_read() {
     let _keyboard = keyboard();
     let read = Read { bytes: b"one\ntwo".to_vec(), size: 7, version: String::new() };
-    let mut document = Document::open(read, "txt").expect("text");
+    let mut document = Document::open(read, "txt");
     focus(&mut document.editor);
     let _ = document.update(&Message::Paste("new".into()));
     assert!(document.is_without_version() && !document.is_modified());
@@ -522,7 +522,6 @@ fn loading_the_whole_file_can_be_stopped() {
 
 #[test]
 fn what_is_no_clean_text_is_not_edited() {
-    assert!(Document::open(File(b"\x7fELF\0\0".to_vec()).start(HEAD), "txt").is_err());
     let small = File(b"caf\xe9\n".to_vec()).open("txt");
     assert!(small.editor.read_only() && small.is_not_utf8());
     assert_eq!(small.editor.content(), "caf\u{FFFD}\n");

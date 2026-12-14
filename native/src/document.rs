@@ -246,13 +246,6 @@ fn count_breaks(bytes: &[u8]) -> usize {
     bytes.iter().filter(|b| **b == b'\n').count()
 }
 
-/// Whether bytes are of something else than text. As in Rebase (`sniff`).
-fn is_binary(head: &[u8]) -> bool {
-    let scanned = &head[..head.len().min(4096)];
-    let control = scanned.iter().filter(|b| **b < 9 || (11..=12).contains(*b) || (14..32).contains(*b)).count();
-    scanned.contains(&0) || control * 10 > scanned.len() * 3
-}
-
 pub struct Document {
     pub editor: CodeEditor,
     loaded: Loaded,
@@ -301,12 +294,9 @@ pub struct Position {
 
 impl Document {
     /// Opens a file of which the start was read, or all of it: then it stays loaded.
-    pub fn open(start: Read, syntax: &str) -> Result<Self, String> {
+    pub fn open(start: Read, syntax: &str) -> Self {
         let Read { bytes, size, version } = start;
         let head = &bytes[..bytes.len().min(HEAD as usize)];
-        if is_binary(head) {
-            return Err("this is not a text file".into());
-        }
         let head = String::from_utf8_lossy(&head[..clean_end(head)]).into_owned();
         let editor = look::editor("", syntax);
         let mut document = Self {
@@ -337,7 +327,7 @@ impl Document {
             document.show(0, bytes, Goal::Top(0));
         }
         document.set_up();
-        Ok(document)
+        document
     }
 
     /// Hands a message to the editor, except for what concerns more than it has, and keeps

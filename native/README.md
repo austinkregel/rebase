@@ -5,8 +5,8 @@ Rebase's own look. The app in the rest of this repository is not touched by it.
 
 So far: the window with its columns, the machines with how they are doing, their files as a
 tree where they are made, renamed and deleted, opening, editing and saving them in tabs and
-splits, terminals in the same tabs, projects, and the state of git. Next: viewers, the
-command palette, notifications and settings. What texts are edited with is in [docs/editor.md](docs/editor.md).
+splits, viewers for files that aren't text, terminals in the same tabs, projects, and the
+state of git. Next: the command palette, notifications and settings. What texts are edited with is in [docs/editor.md](docs/editor.md).
 
 ## The window
 
@@ -33,6 +33,28 @@ A name is typed where it will be, in the tree. Enter takes it, and so does going
 something else; Esc doesn't. If it can't be had, the line below says why, and another can be
 typed. Open files go along when they or their folder are renamed, and close when they are
 deleted. Deleting asks first, and so does anything in a folder that the system needs.
+
+### Files that aren't text
+
+What opens a file depends on what is in it, not on its name. Only Markdown and SVG go by the
+name as well, because they are text.
+
+| File | |
+|---|---|
+| PNG, JPEG, GIF, WebP, BMP, ICO | The picture, made smaller if it doesn't fit. The button above it shows it in its own size. Of a GIF only the first picture is shown |
+| SVG | The drawing. It can't load anything, neither from the machine nor from the network |
+| Markdown | What it says. A link to a heading or another file is followed, and the address of any other can be copied. Of pictures only the description is shown |
+| PDF | The pages, each drawn when it comes into view |
+| zip, and what is one inside (jar, docx and so on) | The list of what is in it, and the text or picture that is chosen. Only the list and that one are read from the machine |
+| Text in UTF-16 | The text, which can't be changed |
+| Everything else | The bytes, 16 in a line. Any size works, as only those near the view are read |
+
+Ctrl+Shift+V, or the button above it, switches Markdown and SVG between that and their
+source, where they are edited. Markdown over 500 KB only has its source: all of it would be
+laid out at once, which took 6 seconds for 1.9 MB.
+
+Pictures and PDFs can have up to 64 MB. What is larger or damaged is shown as bytes, and the
+line above says why. So are sound, video, AVIF, HEIC and TIFF: nothing here decodes them.
 
 ### Projects
 
@@ -121,6 +143,8 @@ Nearly all keys are for the program in the terminal. These are for the window:
 | Ctrl+W | close the tab |
 | Ctrl+Tab, Ctrl+Page Down; with Shift, Ctrl+Page Up | the next or previous tab |
 | Ctrl+\, Ctrl+Shift+\ | put the tab in a new part on the right, or below |
+| Ctrl+Shift+V | switch Markdown or SVG between its source and what it says |
+| ↑ ↓ Page Up, Page Down, Home, End | scroll what isn't text, or move in the list of an archive |
 | Ctrl+B, Ctrl+J | fold the servers, or the tools |
 
 ## How it fits together
@@ -145,12 +169,14 @@ by name and this one brings along.
 | `middle.rs` | what is open: what is done with tabs, and what that needs from the window |
 | `panes.rs` | how the middle is divided, and which tabs are in which part |
 | `tabs.rs` | one open file: reading and saving it, and what is special about it |
+| `viewers.rs`, `viewers/` | files that aren't text: what one is, reading as much of it as is needed, and decoding and drawing it beside the window's own thread |
 | `terminals.rs` | one terminal: what it is doing, and when it can be told to go to a folder. The terminal itself is the kit's |
 | `git.rs` | what git says about a folder, and when to ask it |
 | `front.rs` | menus and questions, in front of the window |
 | `input.rs` | keys and clicks |
 | `around.rs` | a widget for what iced's own don't tell |
 | `apart.rs` | a widget that keeps what one tab remembers away from the next |
+| `keeps.rs` | a widget that keeps how far something was scrolled while another tab shows |
 | `document.rs`, `document/` | a file being edited, of any size: what is loaded, what was changed, undo, and what is saved |
 | `bar.rs` | the scrollbar of a whole file, of which the editor has a part |
 | `look.rs` | colours, letters, icons, and the buttons and fields made of them |

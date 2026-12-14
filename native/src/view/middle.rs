@@ -16,7 +16,7 @@ use crate::look::{self, ACCENT, BG, BODY, FG, LINE, MUTED, NAME, RED, SMALL, SUB
 use crate::middle::{AFTER, BEFORE, BETWEEN, CROSS, Content, Message as Change};
 use crate::panes::{GAP, Group, LEAST, MORE, Pane, STRIP, TabId};
 use crate::tabs::{self, Tab};
-use super::terminal;
+use super::{terminal, viewers};
 use crate::{input, middle};
 
 const WIDEST: f32 = 420.0;
@@ -100,7 +100,7 @@ fn part<'a>(app: &'a App, pane: Pane, group: &'a Group, width: f32) -> Element<'
         None => space().into(),
     };
     let (tools, body) = match app.middle.content(id) {
-        Content::File(tab) => (space().into(), body(app, id, tab)),
+        Content::File(tab) => (viewers::tools(id, tab), body(app, id, tab)),
         Content::Terminal(it) => (terminal::tools(app, id, it), terminal::screen(app, id, it)),
     };
     // What a text remembers of the pointer belongs to that text only.
@@ -165,7 +165,11 @@ fn one<'a>(app: &'a App, pane: Pane, id: TabId, is_shown: bool, width: f32) -> E
 
 fn body<'a>(app: &'a App, id: TabId, tab: &'a Tab) -> Element<'a, Message> {
     let document = match &tab.state {
-        tabs::State::Open(document) => document,
+        tabs::State::Open(document) => match &tab.preview {
+            Some(preview) => return viewers::preview(app, id, &tab.at, preview),
+            None => document,
+        },
+        tabs::State::Viewed(viewer) => return viewers::body(app, id, &tab.at, viewer),
         // The line above says why.
         tabs::State::Failed(_) => return space().width(Length::Fill).height(Length::Fill).into(),
         tabs::State::Closed => return center(look::words(waiting(app, &tab.machine, "reading…"), SMALL, SUBTLE)).into(),
@@ -197,42 +201,5 @@ pub fn waiting(app: &App, machine: &str, does: &str) -> String {
 
 fn about(path: &str, entry: &Entry) -> String {
     let link = if entry.is_link { format!("\na link to {}", entry.target) } else { String::new() };
-    format!("{path}\n{}{link}", bytes(entry.size))
-}
-
-/// A size as a person would say it.
-fn bytes(count: u64) -> String {
-    const UNITS: [&str; 5] = ["KB", "MB", "GB", "TB", "PB"];
-    if count < 1000 {
-        return if count == 1 { "1 byte".into() } else { format!("{count} bytes") };
-    }
-    let mut value = count as f64 / 1000.0;
-    let mut unit = 0;
-    // 999.95 would be written as 1000.0.
-    while value >= 999.95 && unit + 1 < UNITS.len() {
-        value /= 1000.0;
-        unit += 1;
-    }
-    format!("{value:.1} {}", UNITS[unit])
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn sizes_read_well() {
-        for (count, words) in [
-            (0, "0 bytes"),
-            (1, "1 byte"),
-            (999, "999 bytes"),
-            (1_000, "1.0 KB"),
-            (999_949, "999.9 KB"),
-            (999_950, "1.0 MB"),
-            (2_345_678_901, "2.3 GB"),
-            (u64::MAX, "18446.7 PB"),
-        ] {
-            assert_eq!(bytes(count), words);
-        }
-    }
+    format!("{path}\n{}{link}", look::bytes(entry.size))
 }

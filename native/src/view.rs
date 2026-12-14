@@ -8,6 +8,7 @@ mod projects;
 mod status;
 mod terminal;
 mod tools;
+mod viewers;
 
 use iced::widget::{column, container, mouse_area, opaque, responsive, row, space, stack};
 use iced::{Element, Length, mouse};
