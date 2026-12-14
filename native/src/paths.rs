@@ -41,6 +41,12 @@ pub fn parent(path: &str) -> Option<&str> {
     Some(&path[..end.max(top)])
 }
 
+/// The last part of a path: all of it at the top.
+pub fn name(path: &str) -> &str {
+    let name = parent(path).map_or(path, |folder| path[folder.len()..].trim_start_matches(if is_windows(path) { '\\' } else { '/' }));
+    if name.is_empty() { path } else { name }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -56,8 +62,10 @@ mod tests {
         ] {
             assert_eq!(join(folder, name), path);
             assert_eq!(parent(path), Some(folder), "{path}");
+            assert_eq!(super::name(path), name);
         }
         assert_eq!((parent("/"), parent("C:\\")), (None, None));
+        assert_eq!((super::name("/"), super::name("C:\\")), ("/", "C:\\"));
     }
 
     #[test]

@@ -3,11 +3,6 @@
 use std::fmt::Write;
 use std::path::Path;
 
-/// The name iced-code-editor finds a syntax by: the file's extension, or its whole name.
-pub fn syntax(path: &Path) -> String {
-    path.extension().or(path.file_name()).map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default()
-}
-
 /// The largest text file Rebase opens (MAX_TEXT_BYTES in src/services/fileService.ts).
 const LARGEST: usize = 25 << 20;
 

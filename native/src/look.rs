@@ -63,7 +63,7 @@ pub mod icon {
         ($($name:ident = $file:literal)*) => { $(pub const $name: &[u8] = include_bytes!(concat!("../icons/", $file, ".svg"));)* };
     }
     icons! {
-        AGAIN = "arrow-path" UP = "arrow-up" CHARGING = "bolt" OPEN = "chevron-down" CLOSED = "chevron-right"
+        AGAIN = "arrow-path" UP = "arrow-up" CHARGING = "bolt" OPEN = "chevron-down" CLOSED = "chevron-right" CLOSE = "close"
         FILE = "document" FILES = "files" FOLD_LEFT = "fold-left" FOLD_RIGHT = "fold-right" FOLDER = "folder"
         FOLDER_OPEN = "folder-open" HOME = "home" SEARCH = "search" SERVERS = "servers"
         TERMINAL = "terminal-outline" THERMOMETER = "thermometer"
@@ -143,6 +143,24 @@ pub fn words<'a>(content: impl IntoFragment<'a>, style: Type, color: Color) -> T
     text(content).size(style.size).line_height(LineHeight::Absolute(style.height.into())).font(FONT).color(color)
 }
 
+/// How wide a letter is for each pixel of its size. They are all the same.
+const LETTER: f32 = 0.6;
+
+/// How wide words are on one line.
+pub fn width(content: &str, style: Type) -> f32 {
+    content.chars().count() as f32 * style.size * LETTER
+}
+
+/// As much of a name as fits in this width, with a mark if that isn't all.
+pub fn fitted(content: &str, style: Type, room: f32) -> String {
+    // A little more is no reason to leave out a letter.
+    let fits = (room / (style.size * LETTER) + 0.1) as usize;
+    if content.chars().count() <= fits {
+        return content.to_owned();
+    }
+    content.chars().take(fits.saturating_sub(1)).chain(std::iter::once('…')).collect()
+}
+
 /// Words on one line. What doesn't fit is cut off.
 pub fn short<'a, M: 'a>(content: impl IntoFragment<'a>, style: Type, color: Color) -> Element<'a, M> {
     container(words(content, style, color).wrapping(Wrapping::None)).clip(true).into()
@@ -218,6 +236,11 @@ pub enum Tool {
 }
 
 pub fn tool<'a, M: Clone + 'a>(drawing: &'static [u8], does: &'a str, tool: Tool, color: Color, focused: bool, message: Option<M>) -> Element<'a, M> {
+    hint(plain_tool(drawing, tool, color, focused, message), does)
+}
+
+/// The same without words, where what is around it has some.
+pub fn plain_tool<'a, M: Clone + 'a>(drawing: &'static [u8], tool: Tool, color: Color, focused: bool, message: Option<M>) -> Element<'a, M> {
     let (size, pad) = match tool {
         Tool::Small => (14.0, 4.0),
         Tool::Medium => (16.0, 4.0),
@@ -232,7 +255,7 @@ pub fn tool<'a, M: Clone + 'a>(drawing: &'static [u8], does: &'a str, tool: Tool
             button::Style { background, border: Border { radius: ROUND.into(), ..Border::default() }, ..button::Style::default() }
         })
         .on_press_maybe(message);
-    hint(ring(control, ROUND.into(), false, focused.then_some(ACCENT)), does)
+    ring(control, ROUND.into(), false, focused.then_some(ACCENT))
 }
 
 /// Part of a list that can be pressed, as wide as the list.
@@ -343,4 +366,16 @@ pub fn push<'a, M: Clone + 'a>(label: &'a str, focused: bool, message: M) -> Ele
         ..button::Style::default()
     });
     ring(control, ROUND.into(), false, focused.then_some(ACCENT))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_are_shortened_to_their_room() {
+        for (name, room, shown) in [("large.php", 67.5, "large.php"), ("large.php", 60.0, "large.p…"), ("日本語.txt", 30.0, "日本語…"), ("a", 0.0, "…")] {
+            assert_eq!(fitted(name, BODY, room), shown);
+        }
+    }
 }

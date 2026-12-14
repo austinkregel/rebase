@@ -25,13 +25,18 @@ pub fn view(app: &App) -> Element<'_, Message> {
             line = line.push(look::short(format!("ping {milliseconds}ms"), BODY, SUBTLE));
         }
     }
-    let (says, color) = match (&app.problem, app.tree().and_then(Tree::selected)) {
-        (Some(problem), _) => (problem.as_str(), RED),
-        (None, Some((path, _))) => (path, SUBTLE),
-        (None, None) => ("", SUBTLE),
+    let (says, color) = match (&app.problem, app.middle.shown(), app.tree().and_then(Tree::selected)) {
+        (Some(problem), ..) => (problem.as_str(), RED),
+        (None, Some((_, tab)), _) => (tab.path.as_str(), SUBTLE),
+        (None, None, Some((path, _))) => (path, SUBTLE),
+        (None, None, None) => ("", SUBTLE),
     };
-    let says = container(look::hint(look::short(says, BODY, color), says)).align_right(Length::Fill).clip(true);
+    line = line.push(container(look::hint(look::short(says, BODY, color), says)).align_right(Length::Fill).clip(true));
+    let unsaved = app.middle.unsaved();
+    if unsaved > 0 {
+        line = line.push(look::words(format!("{unsaved} unsaved"), BODY, YELLOW));
+    }
     let home = look::tool(icon::HOME, "Home", Tool::Medium, ACCENT, app.is_focused(Control::Home), Some(Message::Press(Control::Home)));
-    let line = line.push(says).push(home).spacing(12).align_y(Alignment::Center);
+    let line = line.push(home).spacing(12).align_y(Alignment::Center);
     container(line).padding([0, 10]).center_y(HEIGHT).width(Length::Fill).clip(true).style(filled(SURFACE)).into()
 }

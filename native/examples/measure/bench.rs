@@ -24,9 +24,8 @@ use iced_runtime::user_interface::{Cache, State, UserInterface};
 use iced_runtime::{Action, clipboard, task};
 
 use rebase::document::{Document, Piece, Position, Read, Request};
-use rebase::look;
+use rebase::{look, tabs};
 
-use crate::files;
 use crate::source::Source;
 
 /// The one that is built in.
@@ -304,7 +303,7 @@ pub fn run(path: &Path) -> Result<()> {
 
     let read = Source { path: path.into() }.read(&[Piece::File(0..text.len() as u64)])?;
     let start = Instant::now();
-    let document = Document::open(read, &files::syntax(path))?;
+    let document = Document::open(read, &tabs::syntax(&path.to_string_lossy()))?;
     let opened = start.elapsed();
     println!("{}: {} bytes, {lines} lines, {}", path.display(), text.len(), document.editor.syntax_name());
 

@@ -9,6 +9,8 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::files::Place;
+use crate::middle::File;
+use crate::panes::Saved;
 
 const FILE: &str = "rebase.json";
 /// Where one that can't be read is put, for whoever wants to know what was in it.
@@ -50,12 +52,15 @@ pub struct Layout {
     pub machine: Option<String>,
     /// What was open on each machine.
     pub places: BTreeMap<String, Place>,
+    /// The open files, and how the middle is divided.
+    #[serde(default)]
+    pub tabs: Saved<File>,
 }
 
 impl Default for Layout {
     fn default() -> Layout {
         let column = |width, is_open| Column { width, is_open };
-        Layout { machines: column(190.0, true), files: column(230.0, true), tools: column(340.0, false), machine: None, places: BTreeMap::new() }
+        Layout { machines: column(190.0, true), files: column(230.0, true), tools: column(340.0, false), machine: None, places: BTreeMap::new(), tabs: Saved::default() }
     }
 }
 
@@ -165,6 +170,7 @@ mod tests {
         layout.toggle(Side::Tools);
         layout.machine = Some("m".into());
         layout.places.insert("m".into(), Place { root: "/srv".into(), open: ["/srv/www".into()].into() });
+        layout.tabs = Saved::Tabs { tabs: vec![File { machine: "m".into(), path: "/srv/a".into() }], shown: 0 };
         layout.save(&folder).expect("it can be saved");
         assert_eq!(Layout::load(&folder), (layout, None));
 
