@@ -20,6 +20,10 @@ Rebase uses a copy of iced-code-editor with changes of ours. `Cargo.toml` expect
 this repository, in `../iced-code-editor`, on the branch `trial`. That branch starts from
 the project's own `main` (d636281, after 0.7.1) and has one commit for each change.
 
+The copy is in a private repository for now, `austinkregel/iced-code-editor`. It is no secret, but
+the project is well maintained, and a public second version would only confuse the people who use
+it.
+
 We contribute the changes back in one step of its own, once Rebase has what it needs and has
 been using them for a while, not one by one. To keep that possible, each commit follows the
 project's rules (`docs/DEV.md` there): tests that were seen failing without the change, the
