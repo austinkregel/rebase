@@ -69,6 +69,13 @@ impl File {
         self.read(&document.pieces.part(0..u64::MAX)).bytes
     }
 
+    /// A change of about this range: like all of them, of whole characters.
+    fn change(&self, Range { start, end }: Range<u64>, inserted: &str) -> Change {
+        let clean = |at: u64| (0..=at as usize).rev().find(|at| self.0.get(*at).is_none_or(|b| b & 0xC0 != 0x80));
+        let (start, end) = (clean(start).unwrap_or(0), clean(end).unwrap_or(0));
+        Change { offset: start as u64, removed: self.0[start..end].to_vec(), inserted: inserted.into() }
+    }
+
     /// Checks that what the document has is the same everywhere.
     fn check_changed(&self, document: &Document) {
         let all = self.all(document);
@@ -693,7 +700,7 @@ fn edit_at_random(mut file: File, seed: u64, steps: usize) -> usize {
             }
             3 => 'saving: {
                 let expected = file.all(&document);
-                let Some(patch) = document.save() else { break 'saving };
+                let Some(patch) = document.save(false) else { break 'saving };
                 assert_eq!(document.next_read(), None, "not while it is being saved");
                 let change = random.edit();
                 let goes_on_typing = random.below(2) == 0;
@@ -873,8 +880,7 @@ fn what_was_read_before_a_change_elsewhere_is_read_again() {
     scroll(&mut document, -(MB as i64));
     let old = document.next_read().expect("the part before");
     let start = document.loaded().start;
-    let removed = file.0[start as usize - 1_000..start as usize - 10].to_vec();
-    document.apply(&[Change { offset: start - 1_000, removed, inserted: b"new".into() }]);
+    document.apply(&[file.change(start - 1_000..start - 10, "new")]);
     document.received(&old, Ok(file.read(&old.pieces)));
     file.serve(&mut document);
     assert!(document.loaded().start < start - 1_000);
@@ -893,9 +899,7 @@ fn a_change_across_the_edge_of_what_is_loaded_is_undone() {
             file.serve(&mut document);
             let Range { start, end } = document.loaded();
             let edge = if is_end { end } else { start };
-            let offset = edge.saturating_add_signed(from);
-            let removed = file.0[offset as usize..edge.saturating_add_signed(to) as usize].to_vec();
-            let changes = vec![Change { offset, removed, inserted: "汉x".into() }];
+            let changes = vec![file.change(edge.saturating_add_signed(from)..edge.saturating_add_signed(to), "汉x")];
             let _ = document.change(Some(changes.clone()));
             document.steps.add(changes, false);
             assert_ne!(file.all(&document), file.0);
@@ -967,12 +971,12 @@ fn a_file_is_not_saved_over_what_something_else_wrote() {
     let _ = document.update(&Message::CharacterInput('x'));
     file.0.splice(0..3, *b"else");
     // Saving notices it.
-    let patch = document.save().expect("changes");
+    let patch = document.save(false).expect("changes");
     let result = file.patch(&patch);
     assert!(matches!(result, Err(NotSaved::Stale)));
     document.saved(result);
     assert!(document.is_stale() && document.is_modified() && document.editor.read_only());
-    assert!(document.next_read().is_none() && document.save().is_none());
+    assert!(document.next_read().is_none() && document.save(false).is_none());
     let _ = document.update(&Message::Undo);
     assert!(document.editor.content().starts_with('x') && document.is_modified(), "the changes can still be copied");
     document.drop_changes();

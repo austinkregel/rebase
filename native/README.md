@@ -4,7 +4,8 @@ Rebase as a program for Sunday, written with [iced](https://iced.rs): no web vie
 Rebase's own look. The app in the rest of this repository is not touched by it.
 
 So far: the window with its columns, the machines with how they are doing, and their files as
-a tree. Next: opening and saving files, with the editor from `../editor-test`, and terminals.
+a tree. Next: opening and saving files, and terminals. What files are edited with is there and
+tested, but not used by the window yet: see [docs/editor.md](docs/editor.md).
 
 ## The window
 
@@ -44,6 +45,8 @@ by name and this one brings along.
 | `files.rs`, `paths.rs` | the tree, and paths on machines that can be Windows ones |
 | `layout.rs` | the columns, and what is remembered between starts |
 | `input.rs` | keys and clicks |
+| `document.rs`, `document/` | a file being edited, of any size: what is loaded, what was changed, undo, and what is saved |
+| `bar.rs` | the scrollbar of a whole file, of which the editor has a part |
 | `look.rs` | colours, letters, icons, and the buttons and fields made of them |
 | `view/` | a file for each part of the window |
 
@@ -55,7 +58,8 @@ says so in place of the files. Agents list at most
 
 It is built with `sunday-kit`, the library that Sunday's programs share: the connection to
 the server, the sign-in and the keyboard's ring. That isn't published. `Cargo.toml` expects Sunday
-in `../../buildroot/sunday`, seen from this folder.
+in `../../buildroot/sunday`, seen from this folder, and our copy of the editor, on its branch
+`trial`, in `../../iced-code-editor`.
 
 Exactly one renderer is built in, as in Sunday: `gpu` (wgpu) or `software` (tiny-skia).
 

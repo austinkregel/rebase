@@ -12,6 +12,7 @@
 //! [`Document::saved`] takes what came of it.
 
 mod changes;
+mod file;
 mod pieces;
 
 use std::borrow::Cow;
@@ -22,9 +23,9 @@ use iced::Task;
 use iced_code_editor::{CodeEditor, LspPosition, LspRange, LspTextChange, Message};
 
 use crate::look;
-use crate::source::{NotSaved, Patch, Read, Saved};
 use changes::{Change, Lines, Steps};
 use pieces::Pieces;
+pub use file::{NotSaved, Patch, Read, Saved};
 pub use pieces::{Edit, Piece};
 
 const MB: u64 = 1 << 20;
@@ -285,7 +286,7 @@ pub struct Document {
     /// What went wrong. Nothing more is read until [`Document::try_again`].
     pub error: Option<String>,
     /// Why the last try to save failed.
-    pub save_error: Option<String>,
+    pub save_error: Option<NotSaved>,
     /// Something to say about the last action, or about the file.
     pub note: String,
     requests: u64,
@@ -507,7 +508,7 @@ impl Document {
 
     /// Returns what to write to the file, if there is anything. Nothing is read until
     /// [`Document::saved`] got what came of it.
-    pub fn save(&mut self) -> Option<Patch> {
+    pub fn save(&mut self, force: bool) -> Option<Patch> {
         if !self.is_modified() || self.is_saving() || self.is_stale {
             return None;
         }
@@ -516,7 +517,7 @@ impl Document {
         // It could be read before or after the file is another one.
         self.waiting = None;
         self.saving = Some((self.steps.state(), Vec::new()));
-        Some(Patch { version: self.version.clone(), edits: self.pieces.edits(self.file_size) })
+        Some(Patch { version: self.version.clone(), edits: self.pieces.edits(self.file_size), force })
     }
 
     /// Takes what came of saving. Changes that were made meanwhile are still to be saved.
@@ -532,7 +533,7 @@ impl Document {
                 self.steps.saved(state);
             }
             Err(NotSaved::Stale) => self.set_stale(),
-            Err(NotSaved::Failed(why)) => self.save_error = Some(why),
+            Err(why) => self.save_error = Some(why),
         }
     }
 

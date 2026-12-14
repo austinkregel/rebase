@@ -11,7 +11,8 @@ const NEAR: usize = 4 << 10;
 const MOST: usize = 64 << 20;
 const BLOCK: usize = 4 << 10;
 
-/// Bytes that take the place of others.
+/// Bytes that take the place of others. Always whole characters, so that a part of the file that
+/// ends at one ends between characters.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Change {
     pub offset: u64,

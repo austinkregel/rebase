@@ -1,0 +1,21 @@
+//! Rebase's parts. `main.rs` starts the program, and `examples/measure` times the editor with
+//! the same code.
+//!
+//! Exactly one renderer is built in: `gpu` or `software` (Cargo.toml).
+
+#[cfg(not(any(feature = "gpu", feature = "software")))]
+compile_error!("build with exactly one renderer: --features gpu or --features software");
+#[cfg(all(feature = "gpu", feature = "software"))]
+compile_error!("build with exactly one renderer, not both: gpu and software are exclusive");
+
+pub mod app;
+pub mod bar;
+pub mod connection;
+pub mod document;
+pub mod files;
+pub mod input;
+pub mod layout;
+pub mod look;
+pub mod machines;
+pub mod paths;
+pub mod view;

@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- The colours of code, from src/cm/theme.ts. -->
+<plist version="1.0">
+<dict>
+	<key>name</key><string>Rebase</string>
+	<key>settings</key>
+	<array>
+		<dict>
+			<key>settings</key><dict><key>background</key><string>#1e1e1e</string><key>foreground</key><string>#e0e0e0</string></dict>
+		</dict>
+		<dict>
+			<key>name</key><string>Comments</string>
+			<key>scope</key><string>comment, punctuation.definition.comment</string>
+			<key>settings</key><dict><key>foreground</key><string>#5e6a76</string></dict>
+		</dict>
+		<dict>
+			<key>name</key><string>Keywords</string>
+			<key>scope</key><string>keyword, storage, variable.language, keyword.operator.new, keyword.operator.expression, keyword.operator.logical.python</string>
+			<key>settings</key><dict><key>foreground</key><string>#bb9af7</string></dict>
+		</dict>
+		<dict>
+			<key>name</key><string>Operators</string>
+			<key>scope</key><string>keyword.operator</string>
+			<key>settings</key><dict><key>foreground</key><string>#e0e0e0</string></dict>
+		</dict>
+		<dict>
+			<key>name</key><string>Strings</string>
+			<key>scope</key><string>string, markup.raw, markup.inserted, constant.character</string>
+			<key>settings</key><dict><key>foreground</key><string>#9ece6a</string></dict>
+		</dict>
+		<dict>
+			<key>name</key><string>Numbers and other values</string>
+			<key>scope</key><string>constant, keyword.other.unit, entity.name.enum.tag-digest</string>
+			<key>settings</key><dict><key>foreground</key><string>#ff9e64</string></dict>
+		</dict>
+		<dict>
+			<key>name</key><string>Functions</string>
+			<key>scope</key><string>entity.name.function, variable.function, support.function, support.macro, entity.name.section, entity.section, markup.heading</string>
+			<key>settings</key><dict><key>foreground</key><string>#7aa2f7</string></dict>
+		</dict>
+		<dict>
+			<key>name</key><string>Types</string>
+			<key>scope</key><string>entity.name.type, entity.name.class, entity.name.struct, entity.name.enum, entity.name.impl, entity.name.interface, entity.name.trait, entity.name.union, entity.name.namespace, entity.name.table, entity.other.inherited-class, support.type, support.class, support.other.namespace, markup.underline.link</string>
+			<key>settings</key><dict><key>foreground</key><string>#2ac3de</string></dict>
+		</dict>
+		<dict>
+			<key>name</key><string>Properties and keys</string>
+			<key>scope</key><string>meta.mapping.key, meta.object-literal.key, support.type.property-name, support.type.custom-property, variable.other.member, variable.other.property, variable.other.object.property, variable.object.property, support.variable.property, entity.other.attribute-name, entity.name.tag.yaml, entity.name.tag.toml, keyword.name.ini</string>
+			<key>settings</key><dict><key>foreground</key><string>#73daca</string></dict>
+		</dict>
+		<dict>
+			<key>name</key><string>Variables</string>
+			<key>scope</key><string>variable, entity.name.tag</string>
+			<key>settings</key><dict><key>foreground</key><string>#e0e0e0</string></dict>
+		</dict>
+		<dict>
+			<key>name</key><string>Punctuation</string>
+			<key>scope</key><string>punctuation, meta.preprocessor, meta.annotation</string>
+			<key>settings</key><dict><key>foreground</key><string>#8b98a5</string></dict>
+		</dict>
+		<dict>
+			<key>name</key><string>Quotes</string>
+			<key>scope</key><string>punctuation.definition.string</string>
+			<key>settings</key><dict><key>foreground</key><string>#9ece6a</string></dict>
+		</dict>
+		<dict>
+			<key>name</key><string>Mistakes</string>
+			<key>scope</key><string>invalid, markup.deleted</string>
+			<key>settings</key><dict><key>foreground</key><string>#f7768e</string></dict>
+		</dict>
+	</array>
+</dict>
+</plist>

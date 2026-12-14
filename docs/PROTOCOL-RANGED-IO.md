@@ -1,8 +1,8 @@
 # Protocol spec: ranged & partial file I/O (server/agent hand-off)
 
 Status: reading ranges works in the agent, the server and the client. Changing parts of files
-(`file_patch`) is built in the agent and the server, not yet in the client; `editor-test`, the
-trial for a native one, saves this way to files on the same computer. This is the contract
+(`file_patch`) is built in the agent and the server, not yet in the client; the
+native one (`native/`) is being built to save this way. This is the contract
 the control plane (`compute-agent-server`) and agent (`compute-agent`) must
 implement so the Re:Base client can open files of **any size** and edit the
 **achievable subset** of huge files. The client already reads ranges this way
@@ -115,7 +115,7 @@ Left out from the first draft of this spec:
 
 - **Virtualized editing of a file larger than the client editor can hold in one
   string** — needs a new editor document backend (rope/piece-table over paged
-  bytes), not a protocol change. The native Rebase can do it (`editor-test`); the
+  bytes), not a protocol change. The native Rebase can do it (`native/docs/editor.md`); the
   web-based client scopes it out.
 - **Generic middle-insert without a full rewrite** — fundamentally O(size) on the
   machine itself; `file_patch` rewrites the file there.

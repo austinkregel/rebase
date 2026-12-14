@@ -23,10 +23,14 @@ use iced_code_editor::{CodeEditor, Message};
 use iced_runtime::user_interface::{Cache, State, UserInterface};
 use iced_runtime::{Action, clipboard, task};
 
-use crate::document::{Document, Piece, Position, Request};
-use crate::source::{Read, Source};
-use crate::{files, look, window as files_in_tabs};
+use rebase::document::{Document, Piece, Position, Read, Request};
+use rebase::look;
 
+use crate::files;
+use crate::source::Source;
+
+/// The one that is built in.
+const BACKEND: &str = if cfg!(feature = "gpu") { "wgpu" } else { "tiny-skia" };
 const SCALE: f32 = 1.5;
 const SCREEN: Size<u32> = Size::new(2256, 1504); // the Framework 13's
 const SIZE: Size = Size::new(2256.0 / SCALE, 1504.0 / SCALE);
@@ -286,25 +290,25 @@ fn memory() -> Result<u64> {
     Ok(line.split_whitespace().nth(1).ok_or("no size")?.parse::<u64>()? / 1024)
 }
 
-fn renderer(backend: &str) -> Result<Renderer> {
-    let made = block_on(<Renderer as Headless>::new(look::SANS, 16.0.into(), Some(backend)));
-    let renderer = made.ok_or_else(|| format!("no {backend} renderer here"))?;
+fn renderer() -> Result<Renderer> {
+    let made = block_on(<Renderer as Headless>::new(look::FONT, 16.0.into(), Some(BACKEND)));
+    let renderer = made.ok_or_else(|| format!("no {BACKEND} renderer here"))?;
     println!("{:<28} {}", "painted with", renderer.name());
     Ok(renderer)
 }
 
-pub fn run(path: &Path, backend: &str) -> Result<()> {
+pub fn run(path: &Path) -> Result<()> {
     let text = String::from_utf8(std::fs::read(path)?)?;
     let lines = text.lines().count();
     let before = memory()?;
 
-    let read = Source { path: path.into(), delay: Duration::ZERO }.read(&[Piece::File(0..text.len() as u64)])?;
+    let read = Source { path: path.into() }.read(&[Piece::File(0..text.len() as u64)])?;
     let start = Instant::now();
     let document = Document::open(read, &files::syntax(path))?;
     let opened = start.elapsed();
     println!("{}: {} bytes, {lines} lines, {}", path.display(), text.len(), document.editor.syntax_name());
 
-    let renderer = renderer(backend)?;
+    let renderer = renderer()?;
     let mut bench = Bench::new(document, renderer);
 
     println!("{:<28} {:>9.2}", "open", ms(opened));
@@ -355,18 +359,18 @@ pub fn run(path: &Path, backend: &str) -> Result<()> {
 
 /// Times a file that is read in parts: scrolling through 30 MB of it, jumping around, and
 /// loading all of it.
-pub fn run_in_parts(path: &Path, backend: &str) -> Result<()> {
-    let source = Source { path: path.into(), delay: Duration::ZERO };
+pub fn run_in_parts(path: &Path) -> Result<()> {
+    let source = Source { path: path.into() };
     let before = memory()?;
     let start = Instant::now();
-    let document = files_in_tabs::open(&source)?;
+    let document = source.open()?;
     let opened = start.elapsed();
     let size = document.position().size;
     if !document.is_large() {
         return Err("this file is small enough to be read whole".into());
     }
     println!("{}: {size} bytes, {}", path.display(), document.editor.syntax_name());
-    let mut bench = Bench::new(document, renderer(backend)?);
+    let mut bench = Bench::new(document, renderer()?);
     let mut first = Vec::new();
     println!("{:<28} {:>9.2}", "open", ms(opened));
     bench.send(&[])?;

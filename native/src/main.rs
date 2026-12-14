@@ -5,25 +5,9 @@
 //!   STATE_DIRECTORY    required; where Sunday keeps the sign-in, and this its layout.
 //!   SUNDAY_UI_SCALE    required; logical-to-physical scale.
 //!   RUST_LOG           log filter for env_logger (for example `info`).
-//!
-//! Exactly one renderer is built in: `gpu` or `software` (Cargo.toml).
 
-#[cfg(not(any(feature = "gpu", feature = "software")))]
-compile_error!("build with exactly one renderer: --features gpu or --features software");
-#[cfg(all(feature = "gpu", feature = "software"))]
-compile_error!("build with exactly one renderer, not both: gpu and software are exclusive");
-
-mod app;
-mod connection;
-mod files;
-mod input;
-mod layout;
-mod look;
-mod machines;
-mod paths;
-mod view;
-
-use app::App;
+use rebase::app::App;
+use rebase::{look, view};
 use sunday_kit::environment::{access, scale};
 use sunday_kit::style;
 

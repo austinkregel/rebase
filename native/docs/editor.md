@@ -1,25 +1,23 @@
-# editor-test
+# The editor
 
-A small program that tries [iced-code-editor](https://github.com/LuDog71FR/iced-code-editor)
-as the editor of a native Rebase (Rust and iced, without a web view).
+Files are edited with [iced-code-editor](https://github.com/LuDog71FR/iced-code-editor). It
+only ever holds a part of a large file; `src/document.rs` keeps the rest. This is what was
+measured and decided before it became Rebase's editor, and what to know about it.
 
 ```sh
-cargo run --release -- FILE...                # opens the files in a window
-cargo run --release -- --make-files files     # writes the large made-up files
-cargo run --release -- --measure FILE         # times the editor, painting in software
-cargo run --release -- --measure-gpu FILE     # the same, painting with the GPU
-cargo run --release -- --measure-parts FILE   # times reading a file of over 2 MB in parts
-cargo run --release -- --slow 600 FILE...     # in a window, with reads that take 600 ms longer
+cargo run --release --example measure --features software -- FILE          # times the editor
+cargo run --release --example measure --features gpu -- FILE               # painting with the GPU
+cargo run --release --example measure --features software -- --parts FILE  # times reading over 2 MB in parts
+cargo run --release --example measure -- --make-files DIR                  # writes the large made-up files
 ```
 
-**Ctrl+S writes to the file.** Closing the window drops what isn't saved, without asking.
-`--measure` sends real
-key and mouse events through iced, without a window. The made-up files take 160 MB.
+It sends real key and mouse events through iced, without a window, and changes no file. The
+made-up files take 160 MB.
 
 ## Our copy of the editor
 
 Rebase uses a copy of iced-code-editor with changes of ours. `Cargo.toml` expects it beside
-this repository, in `../../iced-code-editor`, on the branch `trial`. That branch starts from
+this repository, in `../iced-code-editor`, on the branch `trial`. That branch starts from
 the project's own `main` (d636281, after 0.7.1) and has one commit for each change.
 
 We contribute the changes back in one step of its own, once Rebase has what it needs and has
@@ -33,9 +31,9 @@ linter and formatter clean, and an entry in the changelog. Before contributing:
 4. say in it that AI wrote the changes. The project has no rules about that (looked up on
    2026-12-12), and its author does the same.
 
-## What came out (2026-12-13)
+## How fast it is (2026-12-13)
 
-It is going to be Rebase's editor, with the fixes below. Lines are always wrapped.
+Lines are always wrapped.
 
 Milliseconds from a key press until the editor has handed over what to draw, on a desktop
 processor; a frame at 60 Hz has 16.7. Keeping what was changed, see below, came later and is
@@ -103,6 +101,8 @@ PHP and Vue are coloured properly, with the crate's `two-face` feature.
 13. **Line numbers of six digits were cut off.**
 14. **The editor can be read-only**, can show a part of a longer document, and lets the program
     around it look at the text after every change. These are new.
+15. **The program around it chooses the colours of code and the renderer.** The colours are
+    Rebase's own (`themes/rebase.tmTheme`, from `src/cm/theme.ts`).
 
 ## Files over 2 MB
 
@@ -117,7 +117,7 @@ Up to 2 MB a file is loaded whole. A larger one is read in parts of 1 MB (`src/d
 - It can be edited like any other, whatever its size. "Load whole file" loads all of it, up to
   25 MB, to search it or to select everything.
 
-Milliseconds on the same desktop processor, with `--measure-parts`, usual / longest:
+Milliseconds on the same desktop processor, with `--parts`, usual / longest:
 
 | | PHP, 97 MB | JSON, 32 MB on one line | Log, 25 MB |
 | --- | --- | --- | --- |
@@ -150,8 +150,8 @@ Files of all sizes are edited and saved the same way:
 - The editor loses its undo history with every part, so undo and redo are done here. They go
   back to where the change was, also when that has to be read again.
 - Saving sends only the new text, with `file_patch` (`docs/PROTOCOL-RANGED-IO.md`). One can go
-  on typing meanwhile. Here `src/source.rs` stands in for the agent: it changes files on this
-  computer the same way, except that it doesn't keep extended attributes.
+  on typing meanwhile. The
+  agent puts it into the file.
 - **If something else changed the file, nothing is written.** It is noticed when more of the
   file is read, or on saving. The changes stay on the screen to be copied, and a button drops
   them and reads the file again. Without changes it is just read again.
@@ -178,14 +178,13 @@ with what a plain editor makes of the same keys. 31 longer rounds passed on 2026
 - Files with characters that are not UTF-8 can't be edited. In a large one that only shows once
   such a place was loaded; what was changed until then can still be saved.
 - Up to 32 MB of new text can be saved at once, and up to 64 MB can be undone.
-- **The line height is 21 pixels**, 1.4 times the font size as in Rebase, and must be whole
-  pixels. Otherwise rounding moves the rows by one now and then, millions of pixels down.
+- **The line height is 18 pixels**, 1.4 times the size of the letters, and must be whole pixels. Otherwise rounding moves the rows by one now and then, millions of pixels down.
 
 ### To work around, or to fix
 
 - **Without wrapping, very long lines don't work**: the cursor drifts away from the text,
   several characters at 50 kB, and at the end of a 200 kB line no text is drawn at all.
-  Wrapped lines don't have that. gpui's editor does (../editor-test-gpui).
+  Wrapped lines don't have that.
 - A few things still read a whole long line: double-clicking a word, finding the matching
   bracket, following a link with Ctrl, and searching for whole words or patterns.
 - **Bracket colours by depth must stay off** (`set_bracket_pair_colorization_enabled`). They
@@ -195,8 +194,6 @@ with what a plain editor makes of the same keys. 31 longer rounds passed on 2026
 - **Deleting everything leaves an empty line** in a file that ended with one.
 - **Fonts must be loaded before the first editor is made** (`look::load_fonts`). iced loads
   them with its first window; until then the editor measures another font, and text overlaps.
-- **iced's default features are always on**: both renderers, X11, and the desktop's theme. A
-  build with only the GPU renderer needs a change in the crate.
 - **Pinned headers show the wrong line** where the brace is on a line of its own, as in PHP:
   `{` instead of the class, `/**` for a comment.
 - Characters outside ASCII are drawn in iced's default font, not the editor's, so they
@@ -205,8 +202,7 @@ with what a plain editor makes of the same keys. 31 longer rounds passed on 2026
 ### Missing, compared with Rebase's editor today
 
 - selecting a rectangle
-- colours for keywords, functions and types of one's own (six other kinds can be set), and
-  italic comments
+- italic comments: the editor passes colours on, but no styles
 
 ### Not tried
 

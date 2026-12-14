@@ -1,10 +1,14 @@
 //! Rebase's own look: the colours, the type scale and the small parts of its design system, as
-//! the app in this repository has them (`src/style.css`, `src/components/ui/`).
+//! the app in this repository has them (`src/style.css`, `src/components/ui/`). And the editor
+//! that is set up with them (`src/cm/theme.ts`).
+
+use std::sync::Once;
 
 use iced::border::Radius;
 use iced::widget::text::{IntoFragment, LineHeight, Wrapping};
 use iced::widget::{Row, Text, button, container, row, scrollable, space, svg, text, text_input, tooltip};
 use iced::{Alignment, Border, Color, Element, Font, Length, Padding, Shadow, Theme, Vector, color, theme};
+use iced_code_editor::{CodeEditor, IndentStyle, Style, from_iced_theme, register_syntax_theme};
 use sunday_kit::widgets::ring;
 
 /// The colours of the theme "Midnight" (`src/services/appearance.ts`).
@@ -73,6 +77,66 @@ pub fn theme() -> Theme {
 
 pub fn settings() -> iced::Settings {
     iced::Settings { fonts: FONTS.iter().map(|it| (*it).into()).collect(), default_font: FONT, ..iced::Settings::default() }
+}
+
+/// iced loads a program's fonts with its first window. An editor measures its font when it is
+/// made, so without this it could go by the width of another one.
+pub fn load_fonts() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        let mut system = iced::advanced::graphics::text::font_system().write().expect("the font system");
+        for font in FONTS {
+            system.load_font(font.into());
+        }
+    });
+}
+
+const CODE: &str = "rebase";
+const SELECTION: Color = color!(0x1f3a5f);
+const CODE_SIZE: f32 = 13.0;
+/// 1.4 times the size. Whole pixels, so that rows are exactly where they belong also millions of
+/// pixels down: rounding makes them jump by one there.
+const CODE_HEIGHT: f32 = 18.0;
+
+/// The colours around the code, and the name of those in it.
+pub fn editor_style() -> Style {
+    Style {
+        background: BG,
+        text_color: FG,
+        gutter_background: BG,
+        gutter_border: BG,
+        line_number_color: SUBTLE,
+        scrollbar_background: Color::TRANSPARENT,
+        scroller_color: ACTIVE,
+        current_line_highlight: ACTIVE,
+        whitespace_color: LINE,
+        indent_guide_color: LINE,
+        search_match_color: color!(0x3b4261),
+        search_match_current_color: Color { a: 0.5, ..YELLOW },
+        selection_color: SELECTION,
+        bracket_match_color: color!(0x2a3950),
+        syntax_theme_name: Some(CODE),
+        ..from_iced_theme(&theme())
+    }
+}
+
+/// An editor set up as Rebase's is unless the person changes it (`defaultEditorSettings`).
+pub fn editor(text: &str, syntax: &str) -> CodeEditor {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| register_syntax_theme(CODE, include_str!("../themes/rebase.tmTheme")).expect("it comes with the program"));
+    load_fonts();
+    let mut editor = CodeEditor::new(text, syntax);
+    editor.set_theme(editor_style());
+    editor.set_font(FONT);
+    editor.set_font_size(CODE_SIZE, false);
+    editor.set_line_height(CODE_HEIGHT);
+    // Always on: a very long line is then read by scrolling down, like many lines.
+    editor.set_wrap_enabled(true);
+    editor.set_show_whitespace(false);
+    // Rebase has none, and on long lines they take minutes (docs/editor.md).
+    editor.set_bracket_pair_colorization_enabled(false);
+    editor.set_indent_style(IndentStyle::Spaces(2));
+    editor
 }
 
 pub fn words<'a>(content: impl IntoFragment<'a>, style: Type, color: Color) -> Text<'a> {
