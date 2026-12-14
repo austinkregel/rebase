@@ -106,8 +106,8 @@ tree, the editor and the viewers stay as they are.
 
 ## What it costs
 
-- **Files of root can't be edited any more**, unless Rebase is signed in there as root. Today
-  that works with any file, by accident. Such files open to be read, if the person may read them.
+- **Files of root can only be edited by a project that is open as root.** Today that works with
+  any file, by accident. Others open to be read, if the account may read them.
 - **The server's record no longer names files.** It has the path of every file that is read or
   changed through the agent (checked: `auditDetail`). Of a terminal it records who opened it,
   when and for which account, and counts what is sent.
@@ -120,7 +120,7 @@ tree, the editor and the viewers stay as they are.
 ## Steps
 
 1. The program with hello, listing and reading, sent and started by Rebase; attaching again.
-   The label in compute-agent.
+   The account of a project. The label in compute-agent.
 2. Saving, making, renaming, deleting. From here Rebase no longer uses the agent's file
    messages on Linux and macOS.
 3. git, and noticing changes.
@@ -129,11 +129,13 @@ tree, the editor and the viewers stay as they are.
 
 The web version of Rebase keeps using the agent's messages, so those stay in compute-agent.
 
-## To decide
+## Decided (2026-12-14)
 
-1. **Files of root**: sign in to a project as another account, root included where the machine
-   allows that (proposed), or only ever as oneself.
-2. **Windows**: leave it with the agent's messages, and say so in Rebase (proposed), or no
-   files there until compute-agent can open logins on Windows.
-3. **The server's record**: is it enough to know who was signed in as whom (proposed), or should
-   `rebase-host` keep its own list of changed files on the machine?
+1. **Files of root**: a project can be opened as another account, root included, where the
+   machine allows that. Running as the person is the aim, but on many machines root is the only
+   account there is, or the only one that may enter the folders that matter. So root is a choice
+   like any other here, and not an exception with a warning at every step.
+2. **Windows** keeps the agent's messages, because compute-agent can't open logins there. Rebase
+   says so.
+3. **The server's record** has who was signed in as whom, and when. That is the audit trail;
+   `rebase-host` doesn't keep a list of its own.
