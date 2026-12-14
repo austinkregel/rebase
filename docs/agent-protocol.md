@@ -1557,6 +1557,7 @@ All agent-emitted events are sent via the plain JSON message envelope (not signe
       "linkTarget": "<symlink_target_path>"
     }
   ],
+  "truncated": <boolean>,
   "error": "<optional_error_message>"
 }
 ```
@@ -1574,6 +1575,7 @@ All agent-emitted events are sent via the plain JSON message envelope (not signe
   - `modTime` (string): RFC3339 modification time
   - `isSymlink` (boolean): True if entry is a symbolic link
   - `linkTarget` (string): Target path if symlink (omitted if not symlink)
+- `truncated` (boolean, optional): The directory holds more than was listed (5,000 names, or about a megabyte of them)
 - `error` (string, optional): Error message if listing failed
 
 **Source:** `/Users/austinkregel/src/compute-agent/internal/app/agent.go` lines 528-662
@@ -2233,10 +2235,12 @@ All agent-emitted events are sent via the plain JSON message envelope (not signe
     },
     "thermal": [
       {
-        "label": "<sensor_label>",
-        "value": <temperature_celsius>,
-        "high": <warning_threshold>,
-        "critical": <critical_threshold>
+        "sensorKey": "<sensor_as_the_os_names_it>",
+        "component": "<'CPU'|'NVMe'|'GPU'|...>",
+        "name": "<sensor_label>",
+        "temperature": <temperature_celsius>,
+        "sensorHigh": <warning_threshold>,
+        "sensorCritical": <critical_threshold>
       }
     ],
     "updates": {

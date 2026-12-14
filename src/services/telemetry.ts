@@ -62,10 +62,10 @@ function hottest(stats: StatsData): { tempC: number; warning: boolean } | null {
   for (const s of sensors) {
     if (typeof s.temperature !== 'number' || Number.isNaN(s.temperature)) continue
     // Warn when within 5°C of high, or at/above critical.
-    const limit = typeof s.critical === 'number' && s.critical > 0
-      ? s.critical
-      : typeof s.high === 'number' && s.high > 0
-        ? s.high
+    const limit = typeof s.sensorCritical === 'number' && s.sensorCritical > 0
+      ? s.sensorCritical
+      : typeof s.sensorHigh === 'number' && s.sensorHigh > 0
+        ? s.sensorHigh
         : null
     const warning = limit !== null && s.temperature >= limit - 5
     if (!best || s.temperature > best.tempC) best = { tempC: s.temperature, warning }

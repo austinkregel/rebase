@@ -4,6 +4,7 @@ import { base64ToBytes, bytesToBase64, decodeText, encodeText } from '@/transpor
 import { baseName, parentDir } from '@/services/paths'
 import type {
   DirListEntry,
+  DirListing,
   DirListResponse,
   FileChmodResult,
   FileDeleteResult,
@@ -74,7 +75,7 @@ export class FileService {
   private rpc = new Rpc(socket)
 
   /** List a directory on the given agent. */
-  async list(clientId: string, path: string): Promise<DirListEntry[]> {
+  async list(clientId: string, path: string): Promise<DirListing> {
     const response = await this.rpc.call<DirListResponse>(
       'dir_list_request',
       'dir_list_response',
@@ -82,7 +83,7 @@ export class FileService {
       { timeoutMs: LIST_TIMEOUT_MS },
     )
     if (response.error) throw new FileOpError('list', path, response.error)
-    return response.entries ?? []
+    return { entries: response.entries ?? [], truncated: response.truncated ?? false }
   }
 
   /**
@@ -135,7 +136,7 @@ export class FileService {
     // trailing slash must not yield an empty name).
     const parent = parentDir(path)
     const name = baseName(path)
-    const entries = await this.list(clientId, parent)
+    const { entries } = await this.list(clientId, parent)
     return entries.find((e) => e.name === name) ?? null
   }
 

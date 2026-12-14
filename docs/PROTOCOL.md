@@ -73,9 +73,12 @@ Server → UI `dir_list_dispatched` `{ clientId, requestId, path, mode }`, then
     { "name": "main.go", "type": "file", "size": 1024, "mode": "-rw-r--r--",
       "modTime": "RFC3339", "isSymlink": false, "linkTarget": "" }
   ],
-  "error": ""
+  "truncated": false, "error": ""
 }
 ```
+
+`truncated` is set when the directory holds more than was listed: the agent stops at 5,000
+names, or at about a megabyte of them. It is omitted otherwise, and by older agents.
 
 `size`/`mode`/`modTime`/`isSymlink`/`linkTarget` are omitted when zero-valued.
 `type` is `"dir"` or `"file"`. Agent times out the listing after 15s.

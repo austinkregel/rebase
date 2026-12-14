@@ -3,7 +3,7 @@ import { setActivePinia, createPinia } from 'pinia'
 
 vi.mock('@/services/fileService', () => ({
   fileService: {
-    list: vi.fn(async () => []),
+    list: vi.fn(async () => ({ entries: [], truncated: false })),
     write: vi.fn(async () => {}),
     mkdir: vi.fn(async () => {}),
     rename: vi.fn(async () => {}),
@@ -104,6 +104,17 @@ describe('files store — single browse root (File explorer)', () => {
     files.expandedSet('c1').add('/srv/app') // e.g. restored from a past session
     await files.expand('c1', '/srv/app')
     expect(files.entriesFor('c1', '/srv/app')).toBeDefined()
+  })
+
+  it('knows which directories hold more than was listed, until they are listed in full', async () => {
+    const files = useFilesStore()
+    vi.mocked(fileService.list).mockResolvedValueOnce({ entries: [{ name: 'a', type: 'file' }], truncated: true })
+    await files.loadDir('c1', '/srv/many')
+    expect(files.isTruncated('c1', '/srv/many')).toBe(true)
+    expect(files.isTruncated('c2', '/srv/many')).toBe(false)
+    expect(files.isTruncated('c1', '/srv')).toBe(false)
+    await files.loadDir('c1', '/srv/many')
+    expect(files.isTruncated('c1', '/srv/many')).toBe(false)
   })
 
   it('restore re-fetches the listings of a server’s expanded directories', async () => {

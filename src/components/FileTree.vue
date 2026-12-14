@@ -6,6 +6,7 @@ import { useSessionStore } from '@/stores/session'
 import { useAgentsStore } from '@/stores/agents'
 import { joinPath } from '@/services/paths'
 import FileTreeItem from './FileTreeItem.vue'
+import TruncatedNote from './TruncatedNote.vue'
 import SectionHeader from './ui/SectionHeader.vue'
 import IconButton from './ui/IconButton.vue'
 import InlineInput from './ui/InlineInput.vue'
@@ -131,6 +132,7 @@ async function commitCreate(name: string) {
           :entry="entry"
           :depth="0"
         />
+        <TruncatedNote :client-id="session.activeClientId" :path="files.browseRoot" :depth="0" />
       </template>
     </div>
   </div>

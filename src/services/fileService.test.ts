@@ -110,3 +110,18 @@ describe('readRange', () => {
     await expect(p).rejects.toThrow(/ranged reads unsupported/)
   })
 })
+
+describe('list', () => {
+  const listing = (frame: Record<string, unknown>) => {
+    const listed = fileService.list('c1', '/srv')
+    respond('dir_list_response', frame)
+    return listed
+  }
+
+  it('says when the agent left something out', async () => {
+    const entries = [{ name: 'a', type: 'file' }]
+    expect(await listing({ entries, truncated: true })).toEqual({ entries, truncated: true })
+    // Agents that list everything, and older ones, don't send the field.
+    expect(await listing({ entries })).toEqual({ entries, truncated: false })
+  })
+})

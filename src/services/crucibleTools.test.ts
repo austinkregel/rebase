@@ -36,10 +36,13 @@ vi.mock('@/services/fileService', () => ({
     write: vi.fn(async (_c: string, abs: string, content: string) => {
       files.set(abs, content)
     }),
-    list: vi.fn(async () => [
-      { name: 'a.ts', type: 'file' as const },
-      { name: 'sub', type: 'dir' as const },
-    ]),
+    list: vi.fn(async (_c: string, abs: string) => ({
+      entries: [
+        { name: 'a.ts', type: 'file' as const },
+        { name: 'sub', type: 'dir' as const },
+      ],
+      truncated: abs.endsWith('/many'),
+    })),
     exec: vi.fn(async () => ({ code: 0, stdout: '', stderr: '' })),
     execCancellable: vi.fn(() => ({
       result: Promise.resolve({ code: 0, stdout: 'ok', stderr: '' }),
@@ -300,6 +303,13 @@ describe('runTool — surfaced-set authority (#2)', () => {
     // child file → files, child dir → dirs
     expect(ctx.surfaced.files.has(`${ROOT}/src/a.ts`)).toBe(true)
     expect(ctx.surfaced.dirs.has(`${ROOT}/src/sub`)).toBe(true)
+  })
+
+  it('tells the model when a listing is not the whole directory', async () => {
+    const all = await runTool('list_files', { path: 'src' }, baseCtx())
+    expect(all.output).not.toMatch(/more in this directory/)
+    const some = await runTool('list_files', { path: 'many' }, baseCtx())
+    expect(some.output).toMatch(/a\.ts[^]*more in this directory/)
   })
 
   it('refuses editing a file that was never surfaced, before touching it', async () => {

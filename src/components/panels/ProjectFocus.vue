@@ -18,6 +18,7 @@ import IconButton from '../ui/IconButton.vue'
 import Badge from '../ui/Badge.vue'
 import InlineInput from '../ui/InlineInput.vue'
 import FileTreeItem from '../FileTreeItem.vue'
+import TruncatedNote from '../TruncatedNote.vue'
 
 // The Project (IDE) focus tab: the single project you are in — its one server,
 // its git state, the scope the agent is confined to, and its roots as trees.
@@ -162,6 +163,7 @@ function startAddRoot() {
             :entry="entry"
             :depth="1"
           />
+          <TruncatedNote :client-id="clientId" :path="root" :depth="1" />
         </template>
       </template>
     </div>
