@@ -32,7 +32,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         (None, None, None) => ("", SUBTLE),
     };
     line = line.push(container(look::hint(look::short(says, BODY, color), says)).align_right(Length::Fill).clip(true));
-    let unsaved = app.middle.unsaved();
+    let unsaved = app.middle.unsaved().count();
     if unsaved > 0 {
         line = line.push(look::words(format!("{unsaved} unsaved"), BODY, YELLOW));
     }

@@ -8,6 +8,7 @@ use iced::widget::operation::{self, AbsoluteOffset, RelativeOffset};
 use iced::{Point, Rectangle, Subscription, Task, clipboard, event};
 use sunday_kit::account::Access;
 use sunday_kit::console;
+use sunday_kit::unsaved::Teller;
 
 use crate::around::place_of;
 use crate::connection::{self, Answer, Change, Command, Event, Handle, NotChanged, State};
@@ -107,6 +108,8 @@ pub enum Message {
 }
 
 pub struct App {
+    /// Sunday wants to know what would be lost if it closed Rebase.
+    teller: Option<Teller>,
     pub access: Access,
     handle: Option<Handle>,
     pub state: State,
@@ -146,10 +149,11 @@ struct Asked {
 }
 
 impl App {
-    pub fn new(access: Access) -> App {
+    pub fn new(access: Access, teller: Option<Teller>) -> App {
         let (mut layout, problem) = Layout::load(&access.state_directory);
         let middle = Middle::load(std::mem::take(&mut layout.tabs));
         let mut app = App {
+            teller,
             access,
             handle: None,
             state: State::Connecting,
@@ -289,6 +293,9 @@ impl App {
         }
         let settled = self.settle();
         self.leave();
+        if let Some(teller) = &mut self.teller {
+            teller.tell(self.middle.unsaved().map(|tab| tab.name().to_owned()).collect());
+        }
         let now = self.tree().and_then(Tree::row_in_view);
         let scroll = if now != row { self.scroll_to(now) } else { Task::none() };
         let fields = match self.keyboard() {
@@ -946,7 +953,7 @@ pub mod tests {
 
     pub fn app(name: &str) -> (App, Mailbox<Command>) {
         let server = Server::parse("https://machines.example.com").expect("an address");
-        let mut app = App::new(Access { server, state_directory: temporary_directory(name) });
+        let mut app = App::new(Access { server, state_directory: temporary_directory(name) }, None);
         let (handle, asked) = test_handle();
         hear(&mut app, Event::Ready(handle));
         (app, asked)
@@ -1005,7 +1012,7 @@ pub mod tests {
         let _ = first.update(Message::Press(Control::Fold(Side::Tools)));
         drop(mailbox);
 
-        let mut app = App::new(first.access.clone());
+        let mut app = App::new(first.access.clone(), None);
         let (handle, mailbox) = test_handle();
         hear(&mut app, Event::Ready(handle));
         assert_eq!(asked(&mailbox).len(), 0, "not before the machine is known to be there");
@@ -1142,7 +1149,7 @@ pub mod tests {
         let _ = app.update(Message::Grab(Side::Machines));
         let _ = app.update(Message::Drag { pointer: 350.0, window: 1504.0 });
         let _ = app.update(Message::LetGo);
-        assert_eq!(width(&App::new(app.access.clone())), 350.0);
+        assert_eq!(width(&App::new(app.access.clone(), None)), 350.0);
     }
 
     /// Opens a file, and answers with its text.
@@ -1209,13 +1216,13 @@ pub mod tests {
     fn a_question_comes_first() {
         let (mut app, mailbox) = with_files("app-question");
         typed(&mut app, "more ");
-        assert_eq!(app.middle.unsaved(), 1);
+        assert_eq!(app.middle.unsaved().count(), 1);
         let _ = app.update(Message::Shortcut(Shortcut::Close));
         assert!(matches!(app.front, Some(Front::Question(_))) && !app.middle.is_typing());
         let _ = app.update(Message::Shortcut(Shortcut::Close));
         assert!(app.front.is_some() && !app.is_focused(Control::Text), "nothing else has the keyboard");
         key(&mut app, Key::Escape);
-        assert!(app.front.is_none() && app.middle.is_typing() && app.middle.unsaved() == 1);
+        assert!(app.front.is_none() && app.middle.is_typing() && app.middle.unsaved().count() == 1);
         let _ = app.update(Message::Shortcut(Shortcut::Close));
         key(&mut app, Key::Enter);
         let Some(Command::Patch { id, path, .. }) = mailbox.take() else { panic!("it is saved") };
@@ -1224,7 +1231,7 @@ pub mod tests {
         assert_eq!(app.middle.shown().map(|(_, tab)| tab.name()), Some("a.txt"));
         assert!(app.middle.is_typing());
         // The next start has what is left.
-        let next = App::new(app.access.clone());
+        let next = App::new(app.access.clone(), None);
         assert_eq!(next.middle.shown().map(|(_, tab)| tab.path.as_str()), Some("/a.txt"));
     }
 

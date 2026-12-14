@@ -21,7 +21,8 @@ and splits. Next: terminals. What texts are edited with is in [docs/editor.md](d
 Every column can be folded, and the edges between columns and between parts of the middle
 dragged. That, the machine, the open folders and the open files are remembered, in
 `rebase.json` in the state directory. What is in the files is not: a file is read again when
-its tab shows, and changes that weren't saved are gone with the program.
+its tab shows, and changes that weren't saved are gone with the program. Sunday is told which
+files those are, and asks before it closes Rebase.
 
 A tab with changes has a dot, and closing it asks first. If something else changed the file
 meanwhile, nothing is overwritten: the line above the text says so.

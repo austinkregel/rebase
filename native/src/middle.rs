@@ -126,8 +126,9 @@ impl Middle {
         self.typing.is_some()
     }
 
-    pub fn unsaved(&self) -> usize {
-        self.tabs.values().filter(|tab| tab.is_modified()).count()
+    /// The files with changes that aren't saved.
+    pub fn unsaved(&self) -> impl Iterator<Item = &Tab> {
+        self.tabs.values().filter(|tab| tab.is_modified())
     }
 
     /// Asks for the keyboard.
@@ -616,7 +617,7 @@ pub mod tests {
         assert!(question(&mut middle).is_none());
         type_in(&mut middle, "a");
         type_in(&mut middle, "b");
-        assert_eq!(middle.unsaved(), 2);
+        assert_eq!(middle.unsaved().count(), 2);
         middle.close(all[..3].to_vec());
         assert_eq!(names(&middle), "a <b>", "the others close at once");
         let asked = question(&mut middle).expect("a question");
