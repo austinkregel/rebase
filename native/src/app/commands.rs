@@ -6,6 +6,7 @@ use iced_code_editor::Message as EditorMessage;
 
 use super::*;
 use crate::palette::{Command as Entry, Palette};
+use crate::settings::Theme;
 
 impl App {
     pub(super) fn open_palette(&mut self) {
@@ -121,8 +122,12 @@ impl App {
                 Part::Files => "Show Files",
                 Part::Projects => "Show Projects",
                 Part::Project => "Show Project",
+                Part::Settings => "Show Settings",
             };
             add("View", name, Action::Press(Control::Part(part)));
+        }
+        for theme in Theme::ALL.into_iter().filter(|it| *it != self.settings.theme) {
+            add("View", &format!("Use Theme {}", theme.name()), Action::Theme(theme));
         }
         add("View", "Next Part of the Window", Action::Shortcut(Shortcut::Region { back: false }));
         add("View", "Previous Part of the Window", Action::Shortcut(Shortcut::Region { back: true }));

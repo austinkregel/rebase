@@ -4,13 +4,14 @@ use iced::widget::{Row as Across, column, container, opaque, responsive, row, sp
 use iced::{Alignment, Element, Length, Padding, Point, mouse};
 
 use super::middle::waiting;
-use super::{HEAD, fold, note, projects, rail, tool};
+use super::{HEAD, fold, note, projects, rail, settings, tool};
 use crate::app::{App, Control, Line, Message, NAME, PATH, ROW, TREE, height};
 use crate::around::Around;
 use crate::connection::State;
 use crate::files::{Kind, Of, Row, What};
 use crate::layout::{Part, Side};
-use crate::look::{self, ACCENT, BODY, FG, LINE, MICRO, MUTED, RED, SMALL, SUBTLE, Tool, YELLOW, dot, icon};
+use crate::look::{self, BODY, MICRO, SMALL, Tool, dot, icon};
+use crate::paint;
 use crate::paths;
 
 /// Where the first line starts, and how much further in every folder inside another does.
@@ -30,6 +31,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
             Part::Files => (icon::FILES, "Files"),
             Part::Projects => (icon::PROJECTS, "Projects"),
             Part::Project => (icon::PROJECT, "Project"),
+            Part::Settings => (icon::SETTINGS, "Settings"),
         };
         let control = Control::Part(part);
         look::part(drawing, name, HEAD, app.layout.part == part, app.is_focused(control), Message::Press(control))
@@ -41,6 +43,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         Part::Files => files(app),
         Part::Projects => projects::list(app),
         Part::Project => projects::one(app),
+        Part::Settings => settings::view(app),
     };
     column![head, look::line_across(), content].into()
 }
@@ -52,9 +55,9 @@ fn files(app: &App) -> Element<'_, Message> {
     };
     let mut tools = Vec::new();
     if app.machine().is_some_and(|machine| app.is_changing(machine)) {
-        tools.push(look::hint(dot(6.0, YELLOW), "Changing"));
+        tools.push(look::hint(dot(6.0, paint::yellow()), "Changing"));
     } else if app.is_there() && tree.is_reading() {
-        tools.push(look::hint(dot(6.0, YELLOW), "Reading"));
+        tools.push(look::hint(dot(6.0, paint::yellow()), "Reading"));
     }
     if paths::parent(root).is_some() {
         tools.push(tool(app, icon::UP, "The folder above", Tool::Small, Control::Up));
@@ -65,7 +68,7 @@ fn files(app: &App) -> Element<'_, Message> {
     }
     tools.push(tool(app, icon::AGAIN, "Read again", Tool::Small, Control::Refresh));
     let path = app.typed.as_deref().unwrap_or(root);
-    let line = if app.is_no_path() { RED } else { LINE };
+    let line = if app.is_no_path() { paint::red() } else { paint::line() };
     let path = look::entry(PATH, "a folder, like /srv", path, BODY, [4, 6].into(), Some(line)).on_input(Message::Typed).on_submit(Message::Go);
     let is_away = app.state == State::Connected && !app.is_there();
     let notice = match app.machine().and_then(|id| app.machines.get(id)) {
@@ -79,7 +82,7 @@ fn files(app: &App) -> Element<'_, Message> {
     let lines: Element<'_, Message> = match tree.rows()[..] {
         _ if is_unknown => space().into(),
         // With nothing else to show, there is room for the whole sentence.
-        [Row { what: What::Problem(why), .. }] => container(look::words(why, SMALL, RED)).padding([8, 10]).into(),
+        [Row { what: What::Problem(why), .. }] => container(look::words(why, SMALL, paint::red())).padding([8, 10]).into(),
         _ => lines(app),
     };
     // The notice has its place also when there is none: if the lines had another place in the
@@ -111,7 +114,7 @@ pub fn lines(app: &App) -> Element<'_, Message> {
 
 /// What shows that something can be opened, or is open.
 pub fn chevron<'a>(is_open: bool) -> Element<'a, Message> {
-    look::icon(if is_open { icon::OPEN } else { icon::CLOSED }, CHEVRON, SUBTLE).into()
+    look::icon(if is_open { icon::OPEN } else { icon::CLOSED }, CHEVRON, paint::subtle()).into()
 }
 
 fn one<'a>(app: &App, of: &Of, row: Row<'a>) -> Element<'a, Message> {
@@ -133,35 +136,35 @@ fn one<'a>(app: &App, of: &Of, row: Row<'a>) -> Element<'a, Message> {
     match row.what {
         What::Reading => {
             let machine = app.machine_of(of).unwrap_or_default();
-            plain(look::short(waiting(app, machine, "reading…"), SMALL, SUBTLE))
+            plain(look::short(waiting(app, machine, "reading…"), SMALL, paint::subtle()))
         }
         What::Folder { path, is_open, is_selected } => {
             let drawing = if is_open { icon::FOLDER_OPEN } else { icon::FOLDER };
-            let content = row![chevron(is_open), look::icon(drawing, ICON, SUBTLE), look::short(paths::name(path), BODY, FG)];
+            let content = row![chevron(is_open), look::icon(drawing, ICON, paint::subtle()), look::short(paths::name(path), BODY, paint::fg())];
             look::hint(pressed(content, path.to_owned(), is_selected), path)
         }
-        What::Empty => plain(look::short("empty", SMALL, SUBTLE)),
-        What::Problem(why) => plain(look::hint(look::short(why, SMALL, RED), why)),
+        What::Empty => plain(look::short("empty", SMALL, paint::subtle())),
+        What::Problem(why) => plain(look::hint(look::short(why, SMALL, paint::red()), why)),
         What::More(count) => {
-            let words = look::short(format!("only the first {count}"), SMALL, YELLOW);
+            let words = look::short(format!("only the first {count}"), SMALL, paint::yellow());
             plain(look::hint(words, "There is more in this folder than could be listed."))
         }
         What::Entry { path, entry, is_open, is_selected } => {
             let is_folder = entry.kind == Kind::Dir;
             let chevron = if is_folder { chevron(is_open) } else { space().width(CHEVRON).into() };
             let drawing = if !is_folder { icon::FILE } else if is_open { icon::FOLDER_OPEN } else { icon::FOLDER };
-            let color = if is_selected { FG } else { MUTED };
-            let mut content = row![chevron, look::icon(drawing, ICON, SUBTLE), look::short(entry.name.as_str(), BODY, color)];
+            let color = if is_selected { paint::fg() } else { paint::muted() };
+            let mut content = row![chevron, look::icon(drawing, ICON, paint::subtle()), look::short(entry.name.as_str(), BODY, color)];
             if entry.is_link {
-                content = content.push(look::hint(look::short("→", MICRO, SUBTLE), format!("A link to {}", entry.target)));
+                content = content.push(look::hint(look::short("→", MICRO, paint::subtle()), format!("A link to {}", entry.target)));
             }
             pressed(content, path, is_selected).into()
         }
         What::Naming(naming) => {
             let (drawing, hint) = if naming.kind == Kind::Dir { (icon::FOLDER, "folder name") } else { (icon::FILE, "file name") };
-            let line = if naming.problem.is_some() { RED } else if naming.is_asked { LINE } else { ACCENT };
+            let line = if naming.problem.is_some() { paint::red() } else if naming.is_asked { paint::line() } else { paint::accent() };
             let field = look::entry(NAME, hint, &naming.typed, BODY, [1, 4].into(), Some(line)).on_input(Message::Naming).on_submit(Message::Named);
-            let content = row![space().width(CHEVRON), look::icon(drawing, ICON, SUBTLE), field].spacing(GAP).align_y(Alignment::Center);
+            let content = row![space().width(CHEVRON), look::icon(drawing, ICON, paint::subtle()), field].spacing(GAP).align_y(Alignment::Center);
             // What is pressed in it is for the field only.
             opaque(container(content).padding(pad).center_y(ROW))
         }

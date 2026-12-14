@@ -11,6 +11,7 @@ use crate::input::Shortcut;
 use crate::palette::Palette;
 use crate::panes::TabId;
 use crate::projects::Does;
+use crate::settings::Theme;
 
 /// What can be chosen in front of the window.
 #[derive(Debug, Clone, PartialEq)]
@@ -45,6 +46,7 @@ pub enum Action {
     ReadAgain(String),
     SaveAll,
     ClearNotifications,
+    Theme(Theme),
     /// Shows the files of a server.
     Machine(String),
     /// What a button does, and what keys do.

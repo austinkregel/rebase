@@ -10,27 +10,13 @@ use iced::border::Radius;
 use iced::widget::text::{IntoFragment, LineHeight, Wrapping};
 use iced::widget::{Row, Text, button, container, row, scrollable, space, svg, text, text_input, tooltip};
 use iced::{Alignment, Border, Color, Element, Font, Length, Padding, Theme, color, theme};
-use iced_code_editor::{CodeEditor, IndentStyle, Style, from_iced_theme, register_syntax_theme};
+use iced_code_editor::{CodeEditor, FoldMarkers, IndentStyle, Style, from_iced_theme, register_syntax_theme};
 use sunday_kit::style::{FALLBACK, face};
 use sunday_kit::terminal::{Look, Typeface};
 use sunday_kit::widgets::ring;
 
-/// The colours of the theme "Midnight" (`src/services/appearance.ts`).
-pub const BG: Color = color!(0x1e1e1e);
-pub const SURFACE: Color = color!(0x262626);
-pub const ELEVATED: Color = color!(0x2d2d2d);
-pub const HOVER: Color = color!(0x353535);
-pub const ACTIVE: Color = color!(0x3e3e3e);
-pub const LINE: Color = color!(0x353535);
-pub const FG: Color = color!(0xe0e0e0);
-pub const MUTED: Color = color!(0xa3a3a3);
-pub const SUBTLE: Color = color!(0x767676);
-pub const ACCENT: Color = color!(0xf2778a);
-pub const GREEN: Color = color!(0x87a03b);
-/// A warning, which is orange here.
-pub const YELLOW: Color = color!(0xf08501);
-/// Something wrong.
-pub const RED: Color = color!(0xff9200);
+use crate::paint;
+use crate::settings::Switch;
 
 pub const MONO: &str = "JetBrains Mono";
 pub const FONT: Font = Font::with_name(MONO);
@@ -43,23 +29,24 @@ pub const FONTS: [&[u8]; 3] = [
 /// What a terminal is drawn with: the app's palette for it (`src/components/Terminal.vue`).
 pub fn terminal() -> Look {
     let [regular, ..] = FONTS;
+    let size = f32::from(paint::now().font_size);
     Look {
         typeface: Typeface::new(MONO, ttf_parser::Face::parse(regular, 0).expect("the embedded fonts are whole")),
         bold: Weight::Semibold,
         fallback: Some(Typeface::new(FALLBACK, face(FALLBACK))),
-        size: CODE_SIZE,
+        size,
         // What the font itself asks for.
-        line_height: 17.0,
+        line_height: (size * 1.32).round(),
         margin: 8.0,
-        foreground: FG,
-        background: BG,
-        cursor: ACCENT,
-        selection: Color { a: 0.2, ..ACCENT },
+        foreground: paint::fg(),
+        background: paint::bg(),
+        cursor: paint::accent(),
+        selection: Color { a: 0.2, ..paint::accent() },
         found: Color { a: 0.33, ..color!(0xe0af68) },
         found_here: Color { a: 0.33, ..color!(0x7aa2f7) },
         ansi: [
-            HOVER, RED, GREEN, YELLOW, ACCENT, color!(0xbb9af7), color!(0x7dcfff), FG,
-            SUBTLE, color!(0xff899d), color!(0xb9f27c), color!(0xff9e64), color!(0xa9c1ff), color!(0xd4b8ff), color!(0xa4daff), Color::WHITE,
+            paint::hover(), paint::red(), paint::green(), paint::yellow(), paint::accent(), color!(0xbb9af7), color!(0x7dcfff), paint::fg(),
+            paint::subtle(), color!(0xff899d), color!(0xb9f27c), color!(0xff9e64), color!(0xa9c1ff), color!(0xd4b8ff), color!(0xa4daff), Color::WHITE,
         ],
     }
 }
@@ -99,13 +86,13 @@ pub mod icon {
         BRANCH = "branch" EDIT = "pencil-square" PROJECT = "viewfinder-circle" PROJECTS = "beaker"
         FILE = "document" FILES = "files" FOLD_LEFT = "fold-left" FOLD_RIGHT = "fold-right" FOLDER = "folder"
         FOLDER_OPEN = "folder-open" HOME = "home" SEARCH = "search" SERVERS = "servers"
-        TERMINAL = "terminal-outline" THERMOMETER = "thermometer"
+        SETTINGS = "cog-6-tooth" LESS = "minus" TERMINAL = "terminal-outline" THERMOMETER = "thermometer"
     }
 }
 
 pub fn theme() -> Theme {
-    let palette = theme::Palette { background: BG, text: FG, primary: ACCENT, success: GREEN, warning: YELLOW, danger: RED };
-    Theme::custom("Midnight", palette)
+    let palette = theme::Palette { background: paint::bg(), text: paint::fg(), primary: paint::accent(), success: paint::green(), warning: paint::yellow(), danger: paint::red() };
+    Theme::custom(paint::now().theme.name(), palette)
 }
 
 /// Rebase's own, and Sunday's for what those have no shape for.
@@ -132,26 +119,22 @@ pub fn load_fonts() {
 
 const CODE: &str = "rebase";
 const SELECTION: Color = color!(0x1f3a5f);
-const CODE_SIZE: f32 = 13.0;
-/// 1.4 times the size. Whole pixels, so that rows are exactly where they belong also millions of
-/// pixels down: rounding makes them jump by one there.
-const CODE_HEIGHT: f32 = 18.0;
 
 /// The colours around the code, and the name of those in it.
 pub fn editor_style() -> Style {
     Style {
-        background: BG,
-        text_color: FG,
-        gutter_background: BG,
-        gutter_border: BG,
-        line_number_color: SUBTLE,
+        background: paint::bg(),
+        text_color: paint::fg(),
+        gutter_background: paint::bg(),
+        gutter_border: paint::bg(),
+        line_number_color: paint::subtle(),
         scrollbar_background: Color::TRANSPARENT,
-        scroller_color: ACTIVE,
-        current_line_highlight: ACTIVE,
-        whitespace_color: LINE,
-        indent_guide_color: LINE,
+        scroller_color: paint::active(),
+        current_line_highlight: if paint::now().is(Switch::ActiveLine) { paint::active() } else { Color::TRANSPARENT },
+        whitespace_color: paint::line(),
+        indent_guide_color: paint::line(),
         search_match_color: color!(0x3b4261),
-        search_match_current_color: Color { a: 0.5, ..YELLOW },
+        search_match_current_color: Color { a: 0.5, ..paint::yellow() },
         selection_color: SELECTION,
         bracket_match_color: color!(0x2a3950),
         syntax_theme_name: Some(CODE),
@@ -159,25 +142,39 @@ pub fn editor_style() -> Style {
     }
 }
 
-/// An editor set up as Rebase's is unless the person changes it (`defaultEditorSettings`).
+/// An editor set up as Rebase's is, with what the person set.
 pub fn editor(text: &str, syntax: &str) -> CodeEditor {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| register_syntax_theme(CODE, include_str!("../themes/rebase.tmTheme")).expect("it comes with the program"));
     load_fonts();
     let mut editor = CodeEditor::new(text, syntax);
-    editor.set_theme(editor_style());
     editor.set_font(FONT);
-    editor.set_font_size(CODE_SIZE, false);
-    editor.set_line_height(CODE_HEIGHT);
     // Always on: a very long line is then read by scrolling down, like many lines.
     editor.set_wrap_enabled(true);
     editor.set_show_whitespace(false);
     // Rebase has none, and on long lines they take minutes (docs/editor.md).
     editor.set_bracket_pair_colorization_enabled(false);
-    editor.set_indent_style(IndentStyle::Spaces(2));
     // The window has one for everything.
     editor.set_command_palette_enabled(false);
+    dress(&mut editor);
     editor
+}
+
+/// Gives an editor what is set now.
+pub fn dress(editor: &mut CodeEditor) {
+    let settings = paint::now();
+    let size = f32::from(settings.font_size);
+    editor.set_theme(editor_style());
+    editor.set_font_size(size, false);
+    // Whole pixels, so that rows are exactly where they belong also millions of pixels down:
+    // rounding makes them jump by one there.
+    editor.set_line_height((size * 1.4).round());
+    editor.set_tab_width(settings.tab_size.into());
+    editor.set_indent_style(if settings.is(Switch::Tabs) { IndentStyle::Tab } else { IndentStyle::Spaces(settings.tab_size) });
+    editor.set_line_numbers_enabled(settings.is(Switch::LineNumbers));
+    editor.set_fold_markers(if settings.is(Switch::Folding) { FoldMarkers::Always } else { FoldMarkers::Never });
+    editor.set_bracket_match_highlight_enabled(settings.is(Switch::Brackets));
+    editor.set_auto_close_brackets(settings.is(Switch::ClosesBrackets));
 }
 
 pub fn words<'a>(content: impl IntoFragment<'a>, style: Type, color: Color) -> Text<'a> {
@@ -255,16 +252,16 @@ pub fn rounded(color: Color, line: Option<Color>, radius: f32) -> impl Fn(&Theme
 /// without a GPU, iced draws the whole shadow again whenever a part of the window is drawn again,
 /// and what is around it gets darker each time.
 pub fn floating(theme: &Theme) -> container::Style {
-    rounded(ELEVATED, Some(LINE), 6.0)(theme)
+    rounded(paint::elevated(), Some(paint::line()), 6.0)(theme)
 }
 
 /// What the rest of the window waits for. Without a shadow too.
 pub fn raised(theme: &Theme) -> container::Style {
-    rounded(ELEVATED, Some(LINE), 8.0)(theme)
+    rounded(paint::elevated(), Some(paint::line()), 8.0)(theme)
 }
 
 pub fn line_across<'a, M: 'a>() -> Element<'a, M> {
-    container(space().width(Length::Fill).height(1)).style(filled(LINE)).into()
+    container(space().width(Length::Fill).height(1)).style(filled(paint::line())).into()
 }
 
 /// A round mark that says with its colour how something is.
@@ -275,7 +272,7 @@ pub fn dot<'a, M: 'a>(size: f32, color: Color) -> Element<'a, M> {
 /// Shows words while the pointer rests on something.
 pub fn hint<'a, M: 'a>(on: impl Into<Element<'a, M>>, says: impl IntoFragment<'a>) -> Element<'a, M> {
     const WIDEST: f32 = 420.0;
-    let says = container(words(says, SMALL, MUTED).wrapping(Wrapping::WordOrGlyph)).max_width(WIDEST).padding([4, 8]).style(floating);
+    let says = container(words(says, SMALL, paint::muted()).wrapping(Wrapping::WordOrGlyph)).max_width(WIDEST).padding([4, 8]).style(floating);
     tooltip(on, says, tooltip::Position::Bottom).gap(4).into()
 }
 
@@ -302,27 +299,27 @@ pub fn plain_tool<'a, M: Clone + 'a>(drawing: &'static [u8], tool: Tool, color: 
         Tool::Medium => (16.0, 4.0),
         Tool::Bare => (14.0, 2.0),
     };
-    let over = if color == SUBTLE { FG } else { color };
+    let over = if color == paint::subtle() { paint::fg() } else { color };
     let is_bare = tool == Tool::Bare;
     let control = button(icon_that_lights(drawing, size, color, over))
         .padding(pad)
         .style(move |_, status| {
-            let background = (status == button::Status::Hovered && !is_bare).then_some(HOVER.into());
+            let background = (status == button::Status::Hovered && !is_bare).then_some(paint::hover().into());
             button::Style { background, border: Border { radius: ROUND.into(), ..Border::default() }, ..button::Style::default() }
         })
         .on_press_maybe(message);
-    ring(control, ROUND.into(), false, focused.then_some(ACCENT))
+    ring(control, ROUND.into(), false, focused.then_some(paint::accent()))
 }
 
 /// One of the things that a column can show. The one that does has a line below it.
 pub fn part<'a, M: Clone + 'a>(drawing: &'static [u8], name: &'a str, height: f32, is_shown: bool, focused: bool, message: M) -> Element<'a, M> {
     const WIDTH: f32 = 26.0;
     const LINE_HEIGHT: f32 = 2.0;
-    let color = if is_shown { FG } else { SUBTLE };
-    let drawing = container(icon_that_lights(drawing, 18.0, color, if is_shown { FG } else { MUTED })).center(Length::Fill);
-    let line = container(space().width(Length::Fill).height(LINE_HEIGHT)).style(filled(if is_shown { ACCENT } else { Color::TRANSPARENT }));
+    let color = if is_shown { paint::fg() } else { paint::subtle() };
+    let drawing = container(icon_that_lights(drawing, 18.0, color, if is_shown { paint::fg() } else { paint::muted() })).center(Length::Fill);
+    let line = container(space().width(Length::Fill).height(LINE_HEIGHT)).style(filled(if is_shown { paint::accent() } else { Color::TRANSPARENT }));
     let control = button(iced::widget::column![drawing, line]).width(WIDTH).height(height).padding(0).on_press(message).style(|_, _| button::Style::default());
-    hint(ring(control, ROUND.into(), true, focused.then_some(ACCENT)), name)
+    hint(ring(control, ROUND.into(), true, focused.then_some(paint::accent())), name)
 }
 
 /// Part of a list that can be pressed, as wide as the list.
@@ -333,14 +330,14 @@ pub fn row_button<'a, M: Clone + 'a>(content: impl Into<Element<'a, M>>, height:
         .padding(pad)
         .style(move |_, status| {
             let background = match status {
-                _ if is_active => Some(ACTIVE),
-                button::Status::Hovered | button::Status::Pressed => Some(HOVER),
+                _ if is_active => Some(paint::active()),
+                button::Status::Hovered | button::Status::Pressed => Some(paint::hover()),
                 button::Status::Active | button::Status::Disabled => None,
             };
             button::Style { background: background.map(Into::into), ..button::Style::default() }
         })
         .on_press(message);
-    ring(control, Radius::default(), true, focused.then_some(ACCENT))
+    ring(control, Radius::default(), true, focused.then_some(paint::accent()))
 }
 
 /// The head of a list: its name, and what can be done with it.
@@ -348,9 +345,9 @@ pub fn section<'a, M: 'a>(name: &str, drawing: Option<&'static [u8]>, tools: Vec
     const HEIGHT: f32 = 29.0;
     let mut content = Row::new().spacing(6).align_y(Alignment::Center);
     if let Some(drawing) = drawing {
-        content = content.push(icon(drawing, 16.0, SUBTLE));
+        content = content.push(icon(drawing, 16.0, paint::subtle()));
     }
-    let content = content.push(capitals(name, SMALL, SUBTLE));
+    let content = content.push(capitals(name, SMALL, paint::subtle()));
     let tools = Row::from_vec(tools).spacing(4).align_y(Alignment::Center);
     container(row![content, space().width(Length::Fill), tools].align_y(Alignment::Center)).padding([0, 10]).center_y(HEIGHT).into()
 }
@@ -365,9 +362,9 @@ pub enum Tone {
 /// A word or a number in a small box.
 pub fn badge<'a, M: 'a>(says: impl IntoFragment<'a>, tone: Tone) -> Element<'a, M> {
     let (color, back) = match tone {
-        Tone::Plain => (MUTED, LINE),
-        Tone::Warning => (YELLOW, Color { a: 0.2, ..YELLOW }),
-        Tone::Danger => (RED, Color { a: 0.2, ..RED }),
+        Tone::Plain => (paint::muted(), paint::line()),
+        Tone::Warning => (paint::yellow(), Color { a: 0.2, ..paint::yellow() }),
+        Tone::Danger => (paint::red(), Color { a: 0.2, ..paint::red() }),
     };
     container(words(says, MICRO, color)).padding([0, 4]).style(rounded(back, None, ROUND)).into()
 }
@@ -382,18 +379,18 @@ pub fn entry<'a, M: Clone + 'a>(id: &'static str, hint: &str, value: &str, style
         .padding(pad)
         .style(move |_, status| {
             let color = match (line, status) {
-                (Some(RED), _) => RED,
-                (_, text_input::Status::Focused { .. }) => ACCENT,
+                (Some(line), _) if line == paint::red() => line,
+                (_, text_input::Status::Focused { .. }) => paint::accent(),
                 (Some(line), _) => line,
                 (None, _) => Color::TRANSPARENT,
             };
             text_input::Style {
-                background: if line.is_some() { ELEVATED } else { HOVER }.into(),
+                background: if line.is_some() { paint::elevated() } else { paint::hover() }.into(),
                 border: Border { color, width: 1.0, radius: ROUND.into() },
-                icon: SUBTLE,
-                placeholder: SUBTLE,
-                value: if line.is_some() { FG } else { MUTED },
-                selection: Color { a: 0.35, ..ACCENT },
+                icon: paint::subtle(),
+                placeholder: paint::subtle(),
+                value: if line.is_some() { paint::fg() } else { paint::muted() },
+                selection: Color { a: 0.35, ..paint::accent() },
             }
         })
 }
@@ -403,10 +400,10 @@ pub fn bare_entry<'a, M: Clone + 'a>(id: &'static str, hint: &str, value: &str, 
     entry(id, hint, value, style, pad, None).style(|_, _| text_input::Style {
         background: Color::TRANSPARENT.into(),
         border: Border::default(),
-        icon: SUBTLE,
-        placeholder: SUBTLE,
-        value: FG,
-        selection: Color { a: 0.35, ..ACCENT },
+        icon: paint::subtle(),
+        placeholder: paint::subtle(),
+        value: paint::fg(),
+        selection: Color { a: 0.35, ..paint::accent() },
     })
 }
 
@@ -438,7 +435,7 @@ fn scrolled<'a, M: 'a>(content: impl Into<Element<'a, M>>, direction: scrollable
         for (rail, is_held) in [(&mut style.vertical_rail, is_vertical_held), (&mut style.horizontal_rail, is_horizontal_held)] {
             rail.background = None;
             rail.scroller = scrollable::Scroller {
-                background: if is_held { SUBTLE } else { ACTIVE }.into(),
+                background: if is_held { paint::subtle() } else { paint::active() }.into(),
                 border: Border { radius: (BAR / 2.0).into(), ..Border::default() },
             };
         }
@@ -451,32 +448,32 @@ fn scrolled<'a, M: 'a>(content: impl Into<Element<'a, M>>, direction: scrollable
 pub fn banner<'a, M: 'a>(says: impl IntoFragment<'a>, color: Color, actions: Vec<Element<'a, M>>) -> Element<'a, M> {
     let says = words(says, SMALL, color).width(Length::Fill).wrapping(Wrapping::WordOrGlyph);
     let content = row![says].extend(actions).spacing(10).align_y(Alignment::Center);
-    iced::widget::column![container(content).padding([5, 10]).width(Length::Fill).style(filled(SURFACE)), line_across()].into()
+    iced::widget::column![container(content).padding([5, 10]).width(Length::Fill).style(filled(paint::surface())), line_across()].into()
 }
 
 /// The button with words that does what most people want.
 pub fn main_push<'a, M: Clone + 'a>(label: &'a str, color: Color, focused: bool, message: M) -> Element<'a, M> {
-    let control = button(words(label, BODY, BG).wrapping(Wrapping::None)).padding([5, 11]).on_press(message).style(move |_, status| {
+    let control = button(words(label, BODY, paint::bg()).wrapping(Wrapping::None)).padding([5, 11]).on_press(message).style(move |_, status| {
         let color = if status == button::Status::Hovered { Color { a: 0.9, ..color } } else { color };
         button::Style { background: Some(color.into()), border: Border { radius: ROUND.into(), ..Border::default() }, ..button::Style::default() }
     });
-    ring(control, ROUND.into(), false, focused.then_some(FG))
+    ring(control, ROUND.into(), false, focused.then_some(paint::fg()))
 }
 
 /// A button with words.
 pub fn push<'a, M: Clone + 'a>(label: &'a str, focused: bool, message: M) -> Element<'a, M> {
-    let control = button(words(label, BODY, MUTED).wrapping(Wrapping::None)).padding([4, 10]).on_press(message).style(|_, status| button::Style {
-        background: (status == button::Status::Hovered).then_some(HOVER.into()),
-        border: Border { color: LINE, width: 1.0, radius: ROUND.into() },
+    let control = button(words(label, BODY, paint::muted()).wrapping(Wrapping::None)).padding([4, 10]).on_press(message).style(|_, status| button::Style {
+        background: (status == button::Status::Hovered).then_some(paint::hover().into()),
+        border: Border { color: paint::line(), width: 1.0, radius: ROUND.into() },
         ..button::Style::default()
     });
-    ring(control, ROUND.into(), false, focused.then_some(ACCENT))
+    ring(control, ROUND.into(), false, focused.then_some(paint::accent()))
 }
 
 /// A button with a word that is on or off.
 pub fn toggle<'a, M: Clone + 'a>(label: &'a str, does: &'a str, is_on: bool, message: M) -> Element<'a, M> {
-    let control = button(words(label, MICRO, if is_on { ACCENT } else { SUBTLE })).padding([2, 6]).on_press(message).style(move |_, _| button::Style {
-        background: is_on.then_some(Color { a: 0.1, ..ACCENT }.into()),
+    let control = button(words(label, MICRO, if is_on { paint::accent() } else { paint::subtle() })).padding([2, 6]).on_press(message).style(move |_, _| button::Style {
+        background: is_on.then_some(Color { a: 0.1, ..paint::accent() }.into()),
         border: Border { radius: ROUND.into(), ..Border::default() },
         ..button::Style::default()
     });

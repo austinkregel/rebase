@@ -255,6 +255,12 @@ impl Middle {
         self.others.remove(&Some(project.to_owned()));
     }
 
+    /// Gives every text and terminal what is set now, also those that don't show.
+    pub fn dress(&mut self) {
+        self.tabs.values_mut().for_each(Tab::dress);
+        self.terminals.values().for_each(Terminal::dress);
+    }
+
     /// The terminals that the next start goes back to.
     pub fn sessions(&self) -> BTreeSet<String> {
         self.terminals.values().filter_map(|it| it.session().map(str::to_owned)).collect()
@@ -775,7 +781,7 @@ impl Middle {
                     return self.update(Message::Editor(id, command.message));
                 }
             }
-            Action::ClearNotifications | Action::Machine(_) | Action::Press(_) | Action::Shortcut(_) | Action::Nothing | Action::Copy(_) | Action::Open(_) | Action::Name(_) | Action::Delete(_) | Action::Change { .. } | Action::Terminal { .. } | Action::Project(_) | Action::ReadAgain(_) => {}
+            Action::Theme(_) | Action::ClearNotifications | Action::Machine(_) | Action::Press(_) | Action::Shortcut(_) | Action::Nothing | Action::Copy(_) | Action::Open(_) | Action::Name(_) | Action::Delete(_) | Action::Change { .. } | Action::Terminal { .. } | Action::Project(_) | Action::ReadAgain(_) => {}
         }
         Task::none()
     }

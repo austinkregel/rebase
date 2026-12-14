@@ -3,6 +3,7 @@
 
 use sunday_kit::terminal::{Happening, Shared, State, Terminal as Following, Wish};
 
+use crate::look;
 use crate::paths;
 use crate::tabs::{Act, Notice};
 
@@ -80,6 +81,13 @@ impl Terminal {
     /// What there is to see, once it was started.
     pub fn screen(&self) -> Option<&Shared> {
         self.following.as_ref().map(|it| &it.screen)
+    }
+
+    /// Draws it with what is set now. Its machine is told how much fits with the next frame.
+    pub fn dress(&self) {
+        if let Some(screen) = self.screen() {
+            screen.set_look(look::terminal());
+        }
     }
 
     pub fn has_ended(&self) -> bool {
@@ -220,7 +228,6 @@ pub mod tests {
     use sunday_kit::terminal::remote::Screen;
 
     use super::*;
-    use crate::look;
 
     /// What a terminal is followed with, and what is wished of it.
     pub fn following() -> (Following, Mailbox<Wish>, UnboundedReceiver<Happening>) {

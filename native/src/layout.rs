@@ -45,6 +45,8 @@ pub enum Part {
     Projects,
     /// The project that is open.
     Project,
+    /// Nothing on a machine, but what is set for this device.
+    Settings,
 }
 
 /// What is remembered of a project beside the project itself.

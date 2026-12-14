@@ -230,6 +230,14 @@ impl Tab {
         }
     }
 
+    /// Gives the text what is set now, also under its preview.
+    pub fn dress(&mut self) {
+        let text = if matches!(self.state, State::Open(_)) { self.document_mut() } else { self.text_mut() };
+        if let Some(document) = text {
+            document.dress();
+        }
+    }
+
     /// Whether the keys are for the text.
     pub fn takes_keys(&self) -> bool {
         match &self.state {

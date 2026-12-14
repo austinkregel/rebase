@@ -6,8 +6,8 @@ Rebase's own look. The app in the rest of this repository is not touched by it.
 So far: the window with its columns, the machines with how they are doing, their files as a
 tree where they are made, renamed and deleted, opening, editing and saving them in tabs and
 splits, viewers for files that aren't text, terminals in the same tabs, projects, the state
-of git, a command palette, and notifications. Next: settings. What texts are edited with is in
-[docs/editor.md](docs/editor.md).
+of git, a command palette, notifications, and settings. Next: Crucible. What texts are edited
+with is in [docs/editor.md](docs/editor.md).
 
 ## The window
 
@@ -16,6 +16,7 @@ of git, a command palette, and notifications. Next: settings. What texts are edi
 | Servers | Those that are connected first. Figures turn yellow at 70% and orange at 90%, the temperature within 5° of the limit of its sensor |
 | Files | The tree of the chosen server. The field above it takes any path. What can be done with a file or folder is in the menu of the right button, and beside the lines the one for the folder at the top |
 | Projects | In the same column, behind the second button over it: the projects of all servers, with their folders. The third is there while one is open |
+| Settings | In the same column, behind the last button over it |
 | The middle | The open files and terminals, in tabs. A tab can be dragged to another place among the tabs, or to a side of a part to split it. It stays when another server is chosen |
 | Tools | The terminals that are open, and a button for another one |
 | The line at the bottom | The project that is open, with the way out of it, the connection, the server, the branch and how many files are changed there, the path of the file or whose terminal it is, how many files have changes that aren't saved, a button for a new terminal, and the bell with the notifications |
@@ -150,6 +151,24 @@ list ↑ and ↓ choose one, and Delete removes it.
 What can be put right at once is said elsewhere: what is wrong with a name under its field, with
 a path in the line at the bottom, and with a file that can't be saved above its text.
 
+### Settings
+
+The last button over the column with the files shows them. Everything is used at once, also for
+what is open already, and is for this device only: `settings.json` in the state directory. If
+that can't be read, everything is as it was at first, and a notification says so.
+
+| | |
+|---|---|
+| UI scale | 80% to 150% of the size that Sunday has. With the pointer the window follows once the slider is let go |
+| Theme | Midnight, Dim or High contrast. The colours in code stay the same |
+| Accent | One of six colours, or any other, written like `#f2778a`. It stays when the theme changes |
+| Font size, Tab size | Of texts, and of terminals the font size |
+| Line numbers, Highlight active line, Code folding gutter, Bracket matching, Auto-close brackets, Indent with tabs | On or off. Without the gutter, code can still be folded with keys |
+
+Two settings of the app aren't here. Long lines are always wrapped
+([docs/editor.md](docs/editor.md) says why), and there is no completion yet that could be
+turned off.
+
 ### Keys
 
 | Key | |
@@ -158,8 +177,8 @@ a path in the line at the bottom, and with a file that can't be saved above its 
 | Ctrl+` | a new terminal on the chosen server |
 | Tab, Shift+Tab | the next or previous part of the window |
 | Enter, Space | press a button, choose a machine, open or close a folder, open a project |
-| ↑ ↓ Home End | move in a list |
-| → ← | open a folder and go into it; close it and go out |
+| ↑ ↓ Home End | move in a list, or between settings |
+| → ← | open a folder and go into it; close it and go out. The next or previous value of a setting |
 | Esc | empty the search; put the path back; give up a name; close a menu or a question |
 | F2, Delete | rename or delete what is selected in the tree, or the project |
 | Menu, Shift+F10 | what can be done with it |
@@ -177,9 +196,9 @@ a path in the line at the bottom, and with a file that can't be saved above its 
 One thread (`src/connection.rs`) talks to the compute-agent-server over the WebSocket that
 its dashboard uses. `src/app.rs` decides what each message changes, and `src/view.rs` draws.
 
-The look is that of the app in this repository: the colours of "Midnight"
-(`src/services/appearance.ts`), its sizes, and Heroicons. `src/look.rs` has all of it, and
-nothing else has a colour of its own. The letters are JetBrains Mono, which the app asks for
+The look is that of the app in this repository: its themes
+(`src/services/appearance.ts`), its sizes, and Heroicons. `src/paint.rs` has the colours and
+`src/look.rs` the rest, and nothing else has a colour of its own. The letters are JetBrains Mono, which the app asks for
 by name and this one brings along.
 
 | In `src/` | |
@@ -188,6 +207,7 @@ by name and this one brings along.
 | `machines.rs` | the machines and their figures |
 | `app/projects.rs` | what is done with projects: the list, the forms, opening one and leaving it |
 | `projects.rs` | which projects there are |
+| `settings.rs`, `app/settings.rs` | what can be set, and what follows when it changes |
 | `kept.rs` | files in the state directory. A damaged one is put aside and said to be, never overwritten |
 | `files.rs`, `paths.rs` | the tree, and paths on machines that can be Windows ones |
 | `layout.rs` | the columns, and what is remembered between starts |
@@ -206,7 +226,8 @@ by name and this one brings along.
 | `keeps.rs` | a widget that keeps how far something was scrolled while another tab shows |
 | `document.rs`, `document/` | a file being edited, of any size: what is loaded, what was changed, undo, and what is saved |
 | `bar.rs` | the scrollbar of a whole file, of which the editor has a part |
-| `look.rs` | colours, letters, icons, and the buttons and fields made of them |
+| `paint.rs` | the colours of the theme that is set |
+| `look.rs` | letters, icons, and the buttons and fields made of them. What an editor and a terminal are set up with |
 | `view/` | a file for each part of the window |
 
 What is asked of machines is in `src/connection/requests.rs`. Files are read and changed in

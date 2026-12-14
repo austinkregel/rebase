@@ -8,8 +8,9 @@ use crate::app::{App, Control, FIND, Message};
 use crate::bar::Bar;
 use crate::input;
 use crate::front::Action;
-use crate::look::{self, BODY, FG, GREEN, MICRO, RED, SMALL, SUBTLE, SURFACE, Tone, Tool, YELLOW, dot, filled, icon};
+use crate::look::{self, BODY, MICRO, SMALL, Tone, Tool, dot, filled, icon};
 use crate::middle::{Finding, Message as Change};
+use crate::paint;
 use crate::panes::TabId;
 use crate::terminals::Terminal;
 
@@ -28,9 +29,9 @@ const HEAD: f32 = 34.0;
 /// The colour that says how it is.
 pub fn color(terminal: &Terminal) -> Color {
     match terminal.state {
-        State::Connected => GREEN,
-        State::Connecting | State::Reconnecting { .. } | State::SignedOut { .. } => YELLOW,
-        State::Ended { .. } | State::Finished => RED,
+        State::Connected => paint::green(),
+        State::Connecting | State::Reconnecting { .. } | State::SignedOut { .. } => paint::yellow(),
+        State::Ended { .. } | State::Finished => paint::red(),
     }
 }
 
@@ -42,7 +43,7 @@ pub fn place(app: &App, terminal: &Terminal) -> String {
 
 /// The line over the notice and the screen.
 pub fn tools<'a>(app: &App, id: TabId, terminal: &Terminal) -> Element<'a, Message> {
-    let tool = |drawing, does, change| look::tool(drawing, does, Tool::Small, SUBTLE, false, Some(Message::Middle(change)));
+    let tool = |drawing, does, change| look::tool(drawing, does, Tool::Small, paint::subtle(), false, Some(Message::Middle(change)));
     let mut line = row![dot(6.0, color(terminal)), look::badge(place(app, terminal), Tone::Plain), space().width(Length::Fill)].align_y(Alignment::Center);
     if let Some(screen) = terminal.screen() {
         if screen.scrolled().below > 0 {
@@ -53,16 +54,16 @@ pub fn tools<'a>(app: &App, id: TabId, terminal: &Terminal) -> Element<'a, Messa
             line = line.push(tool(icon::CLEAR, "Clear (Ctrl+Shift+K)", Change::Clear(id)));
         }
     }
-    column![container(line.spacing(8)).padding([0, 12]).center_y(HEAD).width(Length::Fill).style(filled(SURFACE)), look::line_across()].into()
+    column![container(line.spacing(8)).padding([0, 12]).center_y(HEAD).width(Length::Fill).style(filled(paint::surface())), look::line_across()].into()
 }
 
 pub fn screen<'a>(app: &'a App, id: TabId, terminal: &'a Terminal) -> Element<'a, Message> {
     let Some(shared) = terminal.screen() else {
-        return center(look::words(super::middle::waiting(app, &terminal.machine, "connecting…"), SMALL, SUBTLE)).into();
+        return center(look::words(super::middle::waiting(app, &terminal.machine, "connecting…"), SMALL, paint::subtle())).into();
     };
     let screen = Screen {
         terminal: shared,
-        scale: app.scale,
+        scale: app.scale(),
         flash: terminal.flash,
         focused: app.middle.has_keyboard(id),
         // A press anywhere in a part gives it the keyboard.
@@ -99,14 +100,14 @@ pub fn screen<'a>(app: &'a App, id: TabId, terminal: &'a Terminal) -> Element<'a
 
 /// The field for what is looked for, over the screen.
 fn find<'a>(finding: &Finding, found: Found) -> Element<'a, Message> {
-    let tool = |drawing, does, change| look::tool(drawing, does, Tool::Small, SUBTLE, false, Some(Message::Middle(change)));
+    let tool = |drawing, does, change| look::tool(drawing, does, Tool::Small, paint::subtle(), false, Some(Message::Middle(change)));
     let field = look::entry(FIND, "Find", &finding.words, BODY, [2, 4].into(), None)
         .width(152)
         .on_input(|words| Message::Middle(Change::Finding(words)))
         .on_submit(Message::Middle(Change::FindNext { back: true }));
-    let mut line = row![look::icon(icon::SEARCH, 14.0, SUBTLE), field].spacing(4).align_y(Alignment::Center);
+    let mut line = row![look::icon(icon::SEARCH, 14.0, paint::subtle()), field].spacing(4).align_y(Alignment::Center);
     if !finding.words.is_empty() {
-        let (says, color) = if found.count == 0 { ("No results".to_owned(), RED) } else { (format!("{} of {}", found.at, found.count), SUBTLE) };
+        let (says, color) = if found.count == 0 { ("No results".to_owned(), paint::red()) } else { (format!("{} of {}", found.at, found.count), paint::subtle()) };
         line = line.push(look::words(says, MICRO, color));
     }
     let line = line
@@ -122,15 +123,15 @@ pub fn list(app: &App) -> Element<'_, Message> {
     const ROW: f32 = 28.0;
     let is_there = app.is_there();
     let new = || Message::Press(Control::NewTerminal);
-    let add = look::tool(icon::ADD, "New terminal (Ctrl+`)", Tool::Small, SUBTLE, app.is_focused(Control::NewTerminal), is_there.then(new));
+    let add = look::tool(icon::ADD, "New terminal (Ctrl+`)", Tool::Small, paint::subtle(), app.is_focused(Control::NewTerminal), is_there.then(new));
     let mut lines = Column::new();
     for (id, terminal) in app.middle.terminals() {
         let machine = app.machines.get(&terminal.machine).map_or(terminal.machine.as_str(), |it| it.name());
         let content = row![
             dot(6.0, color(terminal)),
-            look::short_wide(app.middle.name(id), BODY, FG),
-            container(look::short(machine, SMALL, SUBTLE)).max_width(80),
-            look::plain_tool(icon::CLOSE, Tool::Bare, SUBTLE, false, Some(Message::Middle(Change::Close(id)))),
+            look::short_wide(app.middle.name(id), BODY, paint::fg()),
+            container(look::short(machine, SMALL, paint::subtle())).max_width(80),
+            look::plain_tool(icon::CLOSE, Tool::Bare, paint::subtle(), false, Some(Message::Middle(Change::Close(id)))),
         ];
         let is_shown = app.middle.panes.shown() == Some(id);
         let pad = Padding { left: 12.0, right: 8.0, ..Padding::ZERO };

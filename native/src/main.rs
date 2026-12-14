@@ -25,7 +25,7 @@ fn main() -> iced::Result {
         .title(|_: &App| String::from("Rebase"))
         .subscription(App::subscription)
         .theme(|_: &App| look::theme())
-        .scale_factor(move |_| scale)
+        .scale_factor(App::scale)
         .settings(look::settings())
         .window(style::window("rebase"))
         .run()

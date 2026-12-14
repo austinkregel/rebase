@@ -8,8 +8,9 @@ use super::{HEAD, fold, note, rail};
 use crate::app::{App, Control, MACHINES, Message, SEARCH};
 use crate::connection::State;
 use crate::layout::{RAIL, Side};
-use crate::look::{self, BODY, FG, GREEN, MICRO, MUTED, RED, SMALL, SUBTLE, TITLE, Tone, YELLOW, dot, icon};
+use crate::look::{self, BODY, MICRO, SMALL, TITLE, Tone, dot, icon};
 use crate::machines::{Battery, Figures, Level, level};
+use crate::paint;
 
 /// With three lines, and with one.
 const THERE: f32 = 54.0;
@@ -20,11 +21,11 @@ pub fn view(app: &App) -> Element<'_, Message> {
     if !app.layout.is_open(Side::Machines) {
         return rail(app, Side::Machines, folded(app));
     }
-    let name = row![look::icon(icon::TERMINAL, 16.0, SUBTLE), look::capitals("rebase", TITLE, SUBTLE), space().width(Length::Fill), fold(app, Side::Machines)];
+    let name = row![look::icon(icon::TERMINAL, 16.0, paint::subtle()), look::capitals("rebase", TITLE, paint::subtle()), space().width(Length::Fill), fold(app, Side::Machines)];
     let head = container(name.spacing(6).align_y(Alignment::Center)).padding([0, 10]).center_y(HEAD);
     let search = look::entry(SEARCH, "filter…", &app.search, SMALL, Padding { left: 20.0, ..Padding::from([3, 6]) }, None);
     let search = search.on_input(Message::Searched).on_submit(Message::Found);
-    let glass = container(look::icon(icon::SEARCH, 10.0, SUBTLE)).padding([0, 6]).center_y(Length::Fill);
+    let glass = container(look::icon(icon::SEARCH, 10.0, paint::subtle())).padding([0, 6]).center_y(Length::Fill);
     let search = container(stack![search, glass]).padding([7, 10]);
     let section = look::section("servers", Some(icon::SERVERS), vec![]);
     column![head, look::line_across(), section, look::line_across(), search, list(app)].into()
@@ -50,7 +51,7 @@ fn list(app: &App) -> Element<'_, Message> {
     for (at, machine) in found.iter().enumerate() {
         if away == Some(at) {
             let line = || container(look::line_across()).width(Length::Fill);
-            let words = look::capitals("offline", MICRO, SUBTLE);
+            let words = look::capitals("offline", MICRO, paint::subtle());
             rows = rows.push(container(row![line(), words, line()].spacing(8).align_y(Alignment::Center)).padding([6, 10]));
         }
         let height = if machine.connected { THERE } else { AWAY };
@@ -68,25 +69,25 @@ fn button<'a>(app: &App, machine: &Machine, content: Element<'a, Message>, heigh
 /// What the dot says. While nobody can say how a server is, what is known is from before.
 fn color(app: &App, machine: &Machine) -> Color {
     match app.state {
-        State::Connected if machine.connected => GREEN,
-        State::Connecting | State::Lost(_) if machine.connected => YELLOW,
-        _ => SUBTLE,
+        State::Connected if machine.connected => paint::green(),
+        State::Connecting | State::Lost(_) if machine.connected => paint::yellow(),
+        _ => paint::subtle(),
     }
 }
 
 /// One server in a line, for the project that is on it.
 pub fn in_short<'a>(app: &'a App, id: &'a str) -> Element<'a, Message> {
     let machine = app.machines.get(id);
-    let color = machine.map_or(SUBTLE, |machine| color(app, machine));
-    let mut line = row![dot(7.0, color), look::short(machine.map_or(id, |it| it.name()), SMALL, SUBTLE)].spacing(6).align_y(Alignment::Center);
+    let color = machine.map_or(paint::subtle(), |machine| color(app, machine));
+    let mut line = row![dot(7.0, color), look::short(machine.map_or(id, |it| it.name()), SMALL, paint::subtle())].spacing(6).align_y(Alignment::Center);
     let figures = machine.filter(|_| app.answers(id)).and_then(|it| app.machines.figures(it));
     for (name, percent) in figures.into_iter().flat_map(|it| [("cpu", it.processor), ("mem", it.memory)]) {
         if let Some(percent) = percent {
-            line = line.push(look::short(format!("· {name} {percent}%"), SMALL, SUBTLE));
+            line = line.push(look::short(format!("· {name} {percent}%"), SMALL, paint::subtle()));
         }
     }
     if app.state == State::Connected && app.machines.are_known() && !app.answers(id) {
-        line = line.push(look::short("· offline", SMALL, YELLOW));
+        line = line.push(look::short("· offline", SMALL, paint::yellow()));
     }
     line.into()
 }
@@ -104,7 +105,7 @@ fn folded(app: &App) -> Element<'_, Message> {
 
 fn described<'a>(app: &'a App, machine: &'a Machine) -> Element<'a, Message> {
     let is_sure = app.state == State::Connected;
-    let ink = if !machine.connected { SUBTLE } else if is_sure { FG } else { MUTED };
+    let ink = if !machine.connected { paint::subtle() } else if is_sure { paint::fg() } else { paint::muted() };
     let mut name = row![dot(DOT, color(app, machine)), look::short_wide(machine.name(), BODY, ink)].spacing(6).align_y(Alignment::Center);
     if !machine.connected {
         return name.into();
@@ -115,22 +116,22 @@ fn described<'a>(app: &'a App, machine: &'a Machine) -> Element<'a, Message> {
     let figures = app.machines.figures(machine);
     let shares = match figures {
         Some(figures) => shares(figures, is_sure),
-        None => look::words("no figures yet", MICRO, SUBTLE).into(),
+        None => look::words("no figures yet", MICRO, paint::subtle()).into(),
     };
     let ping = match machine.round_trip.filter(|_| is_sure) {
         Some(milliseconds) => format!("{milliseconds}ms"),
         None => "—".to_owned(),
     };
-    let rest = row![container(heat(figures)).width(Length::Fill).clip(true), look::words(ping, MICRO, SUBTLE)];
+    let rest = row![container(heat(figures)).width(Length::Fill).clip(true), look::words(ping, MICRO, paint::subtle())];
     let indent = |line| container(line).padding(Padding { left: DOT + 6.0, ..Padding::ZERO }).clip(true);
     column![name, indent(shares), indent(rest.into())].spacing(1).into()
 }
 
 fn ink(level: Level) -> Color {
     match level {
-        Level::Fine => GREEN,
-        Level::High => YELLOW,
-        Level::Critical => RED,
+        Level::Fine => paint::green(),
+        Level::High => paint::yellow(),
+        Level::Critical => paint::red(),
     }
 }
 
@@ -139,8 +140,8 @@ fn shares<'a>(figures: &Figures, is_sure: bool) -> Element<'a, Message> {
     let shares = [("CPU", figures.processor), ("MEM", figures.memory), ("DISK", figures.disk)];
     let shares = shares.into_iter().filter_map(|(name, percent)| {
         let percent = percent?;
-        let percent = look::words(format!("{percent}%"), MICRO, if is_sure { ink(level(percent)) } else { SUBTLE }).wrapping(iced::widget::text::Wrapping::None);
-        Some(row![look::words(name, MICRO, SUBTLE), percent].spacing(3).into())
+        let percent = look::words(format!("{percent}%"), MICRO, if is_sure { ink(level(percent)) } else { paint::subtle() }).wrapping(iced::widget::text::Wrapping::None);
+        Some(row![look::words(name, MICRO, paint::subtle()), percent].spacing(3).into())
     });
     Row::with_children(shares).spacing(7).into()
 }
@@ -149,14 +150,14 @@ fn shares<'a>(figures: &Figures, is_sure: bool) -> Element<'a, Message> {
 fn heat<'a>(figures: Option<&Figures>) -> Element<'a, Message> {
     let mut line = row![].spacing(7).align_y(Alignment::Center);
     if let Some(it) = figures.and_then(|figures| figures.temperature) {
-        let color = if it.is_hot { RED } else { MUTED };
+        let color = if it.is_hot { paint::red() } else { paint::muted() };
         let words = look::words(format!("{}°", it.degrees), MICRO, color);
         line = line.push(row![look::icon(icon::THERMOMETER, 10.0, color).width(5), words].spacing(2).align_y(Alignment::Center));
     }
     if let Some(it) = figures.and_then(|figures| figures.battery) {
-        let mut battery = row![battery(it), look::words(format!("{}%", it.percent), MICRO, MUTED)].spacing(3).align_y(Alignment::Center);
+        let mut battery = row![battery(it), look::words(format!("{}%", it.percent), MICRO, paint::muted())].spacing(3).align_y(Alignment::Center);
         if it.is_charging {
-            battery = battery.push(look::icon(icon::CHARGING, 8.0, GREEN));
+            battery = battery.push(look::icon(icon::CHARGING, 8.0, paint::green()));
         }
         line = line.push(battery);
     }
@@ -170,8 +171,8 @@ fn battery<'a>(it: Battery) -> Element<'a, Message> {
         let [red, green, blue, _] = color.into_rgba8();
         format!("#{red:02x}{green:02x}{blue:02x}")
     };
-    let (line, width) = (hex(MUTED), 0.2 * f32::from(it.percent));
-    let filling = hex(if it.percent <= LOW { RED } else if it.is_charging { GREEN } else { MUTED });
+    let (line, width) = (hex(paint::muted()), 0.2 * f32::from(it.percent));
+    let filling = hex(if it.percent <= LOW { paint::red() } else if it.is_charging { paint::green() } else { paint::muted() });
     let drawing = format!(
         r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 16"><rect x="0.5" y="0.5" width="24" height="15" rx="2" fill="none" stroke="{line}"/><rect x="25" y="5" width="3" height="6" rx="1" fill="{line}"/><rect x="2" y="2" width="{width}" height="12" rx="1" fill="{filling}"/></svg>"#
     );

@@ -12,8 +12,9 @@ use crate::bar::Bar;
 use crate::connection::State;
 use crate::document::Position;
 use crate::files::{Entry, Kind, Tree};
-use crate::look::{self, ACCENT, BG, BODY, FG, LINE, MUTED, NAME, RED, SMALL, SUBTLE, SURFACE, Tool, YELLOW, dot, filled, icon};
+use crate::look::{self, BODY, NAME, SMALL, Tool, dot, filled, icon};
 use crate::middle::{AFTER, BEFORE, BETWEEN, CROSS, Content, Message as Change};
+use crate::paint;
 use crate::panes::{GAP, Group, LEAST, MORE, Pane, STRIP, TabId};
 use crate::tabs::{self, Tab};
 use super::{terminal, viewers};
@@ -27,11 +28,11 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let banner = match &app.state {
         State::SignedOut => {
             let home = look::push("Go to Home", app.is_focused(Control::SignIn), Message::Press(Control::SignIn));
-            look::banner("You're signed out. Sign in on Home, then come back here.", YELLOW, vec![home])
+            look::banner("You're signed out. Sign in on Home, then come back here.", paint::yellow(), vec![home])
         }
         State::Lost(why) => {
             let says = format!("Can't reach {}: {why}. Rebase keeps trying.", app.access.server.host());
-            look::banner(says, YELLOW, vec![])
+            look::banner(says, paint::yellow(), vec![])
         }
         State::Connecting | State::Connected => space().into(),
     };
@@ -41,11 +42,11 @@ pub fn view(app: &App) -> Element<'_, Message> {
 
 fn nothing_open(app: &App) -> Element<'_, Message> {
     let (name, color, says) = match app.tree().and_then(Tree::selected) {
-        Some((path, entry)) if entry.kind == Kind::File => (entry.name.as_str(), FG, about(path, entry)),
-        _ => ("rebase", SUBTLE, "select a file".to_owned()),
+        Some((path, entry)) if entry.kind == Kind::File => (entry.name.as_str(), paint::fg(), about(path, entry)),
+        _ => ("rebase", paint::subtle(), "select a file".to_owned()),
     };
     let name = look::words(name, NAME, color).align_x(Alignment::Center).wrapping(Wrapping::WordOrGlyph);
-    let says = look::words(says, BODY, SUBTLE).align_x(Alignment::Center).wrapping(Wrapping::WordOrGlyph);
+    let says = look::words(says, BODY, paint::subtle()).align_x(Alignment::Center).wrapping(Wrapping::WordOrGlyph);
     let content = column![name, container(says).max_width(WIDEST)].spacing(6).align_x(Alignment::Center);
     center(content).padding(16).into()
 }
@@ -58,7 +59,7 @@ fn parts(app: &App, size: Size) -> Element<'_, Message> {
         .on_click(|pane| Message::Middle(Change::Into(pane)))
         .on_resize(REACH, |event| Message::Middle(Change::Resized(event)))
         .style(|_| {
-            let line = pane_grid::Line { color: ACCENT, width: GAP };
+            let line = pane_grid::Line { color: paint::accent(), width: GAP };
             let hovered_region = pane_grid::Highlight { background: Color::TRANSPARENT.into(), border: iced::Border::default() };
             pane_grid::Style { hovered_region, picked_split: line, hovered_split: line }
         });
@@ -69,7 +70,7 @@ fn parts(app: &App, size: Size) -> Element<'_, Message> {
         let mark: Element<'_, Message> = match dragged.flatten() {
             Some(at) => {
                 // Between two tabs it is only a line.
-                let color = if at.width < GAP { ACCENT } else { Color { a: 0.2, ..ACCENT } };
+                let color = if at.width < GAP { paint::accent() } else { Color { a: 0.2, ..paint::accent() } };
                 pin(container(space().width(at.width).height(at.height)).style(filled(color))).x(at.x).y(at.y).into()
             }
             None => space().into(),
@@ -84,18 +85,18 @@ fn parts(app: &App, size: Size) -> Element<'_, Message> {
         space().into()
     };
     // Another project has other parts.
-    let grid = Apart::new(app.middle.project().map(str::to_owned), container(grid).style(filled(LINE)));
+    let grid = Apart::new(app.middle.project().map(str::to_owned), container(grid).style(filled(paint::line())));
     stack![grid, over].into()
 }
 
 fn part<'a>(app: &'a App, pane: Pane, group: &'a Group, width: f32) -> Element<'a, Message> {
-    let strip = container(strip(app, pane, group, width)).width(Length::Fill).height(STRIP).style(filled(SURFACE));
+    let strip = container(strip(app, pane, group, width)).width(Length::Fill).height(STRIP).style(filled(paint::surface()));
     let Some(id) = group.shown() else { return strip.into() };
     let notice = match app.notice(id) {
         Some(notice) => {
             let is_focused = app.middle.panes.active() == pane && app.is_focused(Control::Act);
             let act = notice.act.map(|act| look::push(act.label(), is_focused, Message::Middle(Change::Act(id, act))));
-            look::banner(notice.says, if notice.is_wrong { RED } else { MUTED }, act.into_iter().collect())
+            look::banner(notice.says, if notice.is_wrong { paint::red() } else { paint::muted() }, act.into_iter().collect())
         }
         None => space().into(),
     };
@@ -105,7 +106,7 @@ fn part<'a>(app: &'a App, pane: Pane, group: &'a Group, width: f32) -> Element<'
     };
     // What a text remembers of the pointer belongs to that text only.
     let body = Apart::new(id, body);
-    container(column![strip, tools, notice, body]).style(filled(BG)).into()
+    container(column![strip, tools, notice, body]).style(filled(paint::bg())).into()
 }
 
 fn strip<'a>(app: &'a App, pane: Pane, group: &'a Group, room: f32) -> Element<'a, Message> {
@@ -117,7 +118,7 @@ fn strip<'a>(app: &'a App, pane: Pane, group: &'a Group, room: f32) -> Element<'
         tabs = tabs.push(one(app, pane, *id, group.shown() == Some(*id), width));
     }
     if is_cut {
-        let more = container(look::icon(icon::OPEN, 16.0, SUBTLE)).center_x(MORE).center_y(Length::Fill);
+        let more = container(look::icon(icon::OPEN, 16.0, paint::subtle())).center_x(MORE).center_y(Length::Fill);
         let more = Around::new(look::hint(more, "All tabs"))
             .on_press(move |button, at| (button == mouse::Button::Left).then_some(Message::Middle(Change::All(pane, at))));
         tabs = tabs.push(space().width(Length::Fill)).push(more);
@@ -128,22 +129,22 @@ fn strip<'a>(app: &'a App, pane: Pane, group: &'a Group, room: f32) -> Element<'
 fn one<'a>(app: &'a App, pane: Pane, id: TabId, is_shown: bool, width: f32) -> Element<'a, Message> {
     let content = app.middle.content(id);
     let color = match (is_shown, app.middle.panes.active() == pane) {
-        (true, true) => FG,
-        (true, false) => MUTED,
-        (false, _) => SUBTLE,
+        (true, true) => paint::fg(),
+        (true, false) => paint::muted(),
+        (false, _) => paint::subtle(),
     };
-    let back = if is_shown { BG } else { SURFACE };
+    let back = if is_shown { paint::bg() } else { paint::surface() };
     let pad = Padding { left: BEFORE, right: AFTER, ..Padding::ZERO };
     let mark = match content {
-        Content::File(tab) => tab.is_modified().then_some(YELLOW),
+        Content::File(tab) => tab.is_modified().then_some(paint::yellow()),
         // Only what isn't as it should be.
-        Content::Terminal(it) => Some(terminal::color(it)).filter(|color| *color != look::GREEN),
+        Content::Terminal(it) => Some(terminal::color(it)).filter(|color| *color != paint::green()),
     };
     let mark: Element<'_, Message> = mark.map_or_else(|| space().into(), |color| dot(6.0, color));
     let name = look::fitted(&app.middle.name(id), BODY, width - BEFORE - BETWEEN - CROSS - AFTER);
     let content = row![look::short_wide(name, BODY, color), container(mark).center_x(CROSS)].spacing(BETWEEN).align_y(Alignment::Center);
     let content = container(content).padding(pad).width(width).center_y(STRIP).style(filled(back));
-    let close = look::plain_tool(icon::CLOSE, Tool::Bare, SUBTLE, false, Some(Message::Middle(Change::Close(id))));
+    let close = look::plain_tool(icon::CLOSE, Tool::Bare, paint::subtle(), false, Some(Message::Middle(Change::Close(id))));
     // Over the dot.
     let close = container(container(close).style(filled(back))).padding(pad).align_right(width).center_y(STRIP);
     let place = match app.middle.content(id) {
@@ -172,7 +173,7 @@ fn body<'a>(app: &'a App, id: TabId, tab: &'a Tab) -> Element<'a, Message> {
         tabs::State::Viewed(viewer) => return viewers::body(app, id, &tab.at, viewer),
         // The line above says why.
         tabs::State::Failed(_) => return space().width(Length::Fill).height(Length::Fill).into(),
-        tabs::State::Closed => return center(look::words(waiting(app, &tab.machine, "reading…"), SMALL, SUBTLE)).into(),
+        tabs::State::Closed => return center(look::words(waiting(app, &tab.machine, "reading…"), SMALL, paint::subtle())).into(),
     };
     let text = document.editor.view().map(move |message| Message::Middle(Change::Editor(id, message)));
     let text = Around::new(text).without(input::is_shortcut);

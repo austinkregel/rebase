@@ -1,8 +1,10 @@
 //! What the window knows, and what each message changes. `view.rs` only draws it. What has to do
-//! with projects is in `app/projects.rs`, and what the command palette lists in `app/commands.rs`.
+//! with projects is in `app/projects.rs`, what the command palette lists in `app/commands.rs`, and
+//! the settings in `app/settings.rs`.
 
 mod commands;
 mod projects;
+mod settings;
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -28,13 +30,16 @@ use crate::look;
 use crate::machines::Machines;
 use crate::middle::{self, Middle, Out};
 use crate::notifications::{self, Level, Notifications};
+use crate::paint;
 use crate::panes::{Pane, TabId};
 use crate::paths;
 use crate::projects::{Does, Projects};
+use crate::settings::{Setting, Settings};
 use crate::tabs::{Act, Notice};
 use crate::terminals::{self, Start};
 
 pub use projects::{Edit, Line};
+pub use settings::{Change as SettingChange, FORM, THEMES, row as setting_row};
 
 pub const SEARCH: &str = "search";
 pub const PATH: &str = "path";
@@ -54,6 +59,8 @@ pub const NOTIFICATIONS: &str = "notifications";
 /// The fields for a project's name, and for a folder of it.
 pub const PROJECT: &str = "project";
 pub const FOLDER: &str = "folder";
+/// The field for a colour of one's own.
+pub const ACCENT: &str = "accent";
 /// The height of a line in the tree.
 pub const ROW: f32 = 22.0;
 /// Rows drawn above and below what shows, so that scrolling never uncovers a gap.
@@ -99,6 +106,8 @@ pub enum Control {
     NewTerminal,
     /// The notifications.
     Bell,
+    /// In the form with the settings.
+    Setting(Setting),
     /// The field for what is looked for in a terminal.
     Find,
     /// The field in a question that is in front of the window, and that of the palette.
@@ -118,6 +127,7 @@ impl Control {
             Control::Palette => PALETTE,
             Control::ProjectName => PROJECT,
             Control::ProjectFolder => FOLDER,
+            Control::Setting(Setting::OwnAccent) => ACCENT,
             _ => return None,
         })
     }
@@ -190,13 +200,20 @@ pub enum Message {
     InField(Control, bool),
     HomeShown(Result<(), String>),
     Notification(notifications::Message),
+    Setting(SettingChange),
 }
 
 pub struct App {
     /// Sunday wants to know what would be lost if it closed Rebase.
     teller: Option<Teller>,
-    /// Pixels of the screen to one of the design's.
-    pub scale: f32,
+    /// Pixels of the screen to one of the design's, before anything is set.
+    device_scale: f32,
+    pub settings: Settings,
+    /// The scale that the pointer is choosing.
+    scaling: Option<u8>,
+    /// What is typed for the accent. Enter was pressed on one that isn't a colour.
+    pub accent: Option<String>,
+    is_bad_accent: bool,
     pub access: Access,
     handle: Option<Handle>,
     pub state: State,
@@ -249,6 +266,9 @@ impl App {
     pub fn new(access: Access, teller: Option<Teller>, scale: f32) -> App {
         let (mut layout, no_layout) = Layout::load(&access.state_directory);
         let (projects, no_projects) = Projects::load(&access.state_directory);
+        let (settings, no_settings) = Settings::load(&access.state_directory);
+        // Before the first text is opened, which is drawn with them.
+        paint::with(settings);
         let is_there = |id: &String| projects.get(id).is_some();
         layout.chosen.take_if(|id| !is_there(id));
         if !layout.project.as_ref().is_some_and(is_there) {
@@ -264,7 +284,11 @@ impl App {
         let middle = Middle::load(tabs, layout.project.clone());
         let mut app = App {
             teller,
-            scale,
+            device_scale: scale,
+            settings,
+            scaling: None,
+            accent: None,
+            is_bad_accent: false,
             access,
             handle: None,
             state: State::Connecting,
@@ -293,7 +317,7 @@ impl App {
             is_bad_path: false,
             notifications: Notifications::default(),
         };
-        for (title, why) in [("The last layout can't be read", no_layout), ("Your projects can't be read", no_projects)] {
+        for (title, why) in [("The last layout can't be read", no_layout), ("Your projects can't be read", no_projects), ("Your settings can't be read", no_settings)] {
             if let Some(why) = why {
                 app.tell(Level::Error, title, why, "Rebase");
             }
@@ -329,6 +353,7 @@ impl App {
         let mut keyboard = self.keyboard();
         let named = naming(self);
         let shown = self.showing();
+        let focus = self.focus;
         let mut line = self.line_in_view();
         let mut task = Task::none();
         match message {
@@ -459,7 +484,7 @@ impl App {
             }
             Message::Clicked => {
                 self.by_key = false;
-                let fields = [Control::Search, Control::Path, Control::Name, Control::Find, Control::ProjectName, Control::ProjectFolder];
+                let fields = [Control::Search, Control::Path, Control::Name, Control::Find, Control::ProjectName, Control::ProjectFolder, Control::Setting(Setting::OwnAccent)];
                 let ask = |control: Control| operation::is_focused(control.field().expect("it is a field")).map(move |yes| Message::InField(control, yes));
                 task = match self.keyboard() {
                     // A question keeps the keyboard in its field.
@@ -478,6 +503,7 @@ impl App {
             Message::HomeShown(Ok(())) => {}
             Message::HomeShown(Err(why)) => self.tell(Level::Error, "Can't show Home", why, "Sunday"),
             Message::Notification(message) => self.notifications.update(message),
+            Message::Setting(change) => self.change_setting(change),
         }
         let settled = self.settle();
         self.ask_git();
@@ -495,6 +521,7 @@ impl App {
         if now != line {
             scroll = scroll.chain(self.scroll_to(now));
         }
+        scroll = scroll.chain(self.show_setting(focus));
         let fields = match self.keyboard() {
             now if now == keyboard && naming(self) == named => Task::none(),
             now => match now.and_then(|it| Some((it, it.field()?))) {
@@ -514,7 +541,7 @@ impl App {
     fn showing(&self) -> (Part, Option<String>) {
         let of = match self.layout.part {
             Part::Files => &self.layout.machine,
-            Part::Projects => &None,
+            Part::Projects | Part::Settings => &None,
             Part::Project => &self.layout.project,
         };
         (self.layout.part, of.clone())
@@ -561,6 +588,7 @@ impl App {
             self.focus = Some(Control::Tree);
         }
         self.settle_edit();
+        self.settle_settings();
         if self.focus == Some(Control::Act) && self.offer().is_none() {
             self.focus = Some(Control::Text);
         }
@@ -775,6 +803,7 @@ impl App {
             Part::Files => self.layout.machine.clone().map(Of::Machine),
             Part::Projects => self.layout.chosen.clone().map(Of::Project),
             Part::Project => self.layout.project.clone().map(Of::Project),
+            Part::Settings => None,
         }
     }
 
@@ -802,7 +831,7 @@ impl App {
         let project = match self.layout.part {
             Part::Files => None,
             Part::Projects => self.layout.chosen.as_ref(),
-            Part::Project => self.layout.project.as_ref(),
+            Part::Project | Part::Settings => self.layout.project.as_ref(),
         };
         project.and_then(|id| self.projects.get(id)).map(|it| it.machine.as_str()).or(self.layout.machine.as_deref())
     }
@@ -1127,6 +1156,7 @@ impl App {
                 }
                 (Part::Files, None) => {}
                 (Part::Projects | Part::Project, _) => controls.extend(self.project_controls()),
+                (Part::Settings, _) => controls.extend(Setting::all().map(Control::Setting)),
             }
         }
         if self.state == State::SignedOut {
@@ -1224,6 +1254,7 @@ impl App {
                 Some(Control::Tree) => self.change_tree(|tree| tree.step(towards)),
                 Some(Control::Machines) => return self.step_machines(towards),
                 Some(Control::Text) => return self.middle.step(towards).map(Message::Middle),
+                Some(Control::Setting(setting)) => self.step_setting(setting, towards),
                 // From the field into what it found.
                 Some(Control::Search) if towards == Towards::Down && self.machine_at().is_some() => self.focus = Some(Control::Machines),
                 Some(Control::Find) if matches!(towards, Towards::Up | Towards::Down) => {
@@ -1237,6 +1268,7 @@ impl App {
                 Some(Control::Find) => self.middle.find_no_more(),
                 Some(Control::Search) => self.search.clear(),
                 Some(Control::Path) => self.typed = None,
+                Some(Control::Setting(Setting::OwnAccent)) => self.accent = None,
                 Some(Control::Name) => self.change_tree(Tree::stop_naming),
                 Some(Control::ProjectName | Control::ProjectFolder | Control::SaveProject | Control::CancelProject) => self.drop_edit(),
                 _ => {}
@@ -1337,7 +1369,7 @@ impl App {
             Control::Search | Control::Machines => Some(Side::Machines),
             Control::Up | Control::NewFile | Control::NewFolder | Control::Refresh | Control::Path | Control::Tree | Control::Name => Some(Side::Files),
             Control::Part(_) | Control::ProjectName | Control::ProjectFolder | Control::SaveProject | Control::CancelProject => Some(Side::Files),
-            Control::NewProject | Control::RenameProject | Control::LeaveProject => Some(Side::Files),
+            Control::NewProject | Control::RenameProject | Control::LeaveProject | Control::Setting(_) => Some(Side::Files),
             Control::Fold(side) => Some(side),
             Control::Project | Control::Git | Control::Home | Control::SignIn | Control::Text | Control::Act | Control::NewTerminal | Control::Bell | Control::Find | Control::Answer | Control::Palette => None,
         }
@@ -1356,7 +1388,7 @@ impl App {
         if self.machine_at().is_some() {
             regions.push(Region::Machines);
         }
-        if (self.tree().is_some() || !self.lines().is_empty()) && self.layout.is_open(Side::Files) {
+        if (self.tree().is_some() || !self.lines().is_empty() || self.layout.part == Part::Settings) && self.layout.is_open(Side::Files) {
             regions.push(Region::Files);
         }
         if !self.middle.panes.is_empty() {
@@ -1381,6 +1413,7 @@ impl App {
         };
         match regions[next] {
             Region::Machines => self.focus = Some(Control::Machines),
+            Region::Files if self.layout.part == Part::Settings => self.focus = Some(Control::Setting(Setting::Scale)),
             Region::Files => self.enter_tree(),
             Region::Part(pane) => return self.middle.update(middle::Message::Into(pane)).map(Message::Middle),
         }
@@ -1426,6 +1459,7 @@ impl App {
                 self.focus = Some(control);
                 return self.press(control);
             }
+            Action::Theme(theme) => self.set(|settings| settings.theme = theme),
             Action::ClearNotifications => self.notifications.update(notifications::Message::Clear),
             // First the keyboard goes back to where it was. A new terminal is on the machine of the
             // one that has it, and some commands of the editor give it to a field of their own.
@@ -1492,6 +1526,7 @@ impl App {
                 self.front = Some(Front::Notifications(None));
             }
             Control::Part(part) => self.show_part(part),
+            Control::Setting(setting) => return self.press_setting(setting),
             Control::NewProject => self.begin_project(),
             Control::RenameProject => {
                 if let Some(id) = self.layout.project.clone() {
@@ -1729,6 +1764,7 @@ pub mod tests {
             Control::Fold(Side::Files),
             Control::Part(Part::Files),
             Control::Part(Part::Projects),
+            Control::Part(Part::Settings),
             Control::Fold(Side::Tools),
             Control::Bell,
             Control::Home,
@@ -1746,7 +1782,7 @@ pub mod tests {
         key(&mut app, Key::Enter);
         assert_eq!((app.machine(), asked(&mailbox)), (Some("s"), vec!["s:/".to_owned()]));
         hear(&mut app, Event::Answer(Answer::Listed { machine: "s".into(), path: "/".into(), answer: Ok(entries(&["srv/"])) }));
-        let order = [Control::Fold(Side::Files), Control::Part(Part::Files), Control::Part(Part::Projects), Control::NewFile, Control::NewFolder, Control::Refresh, Control::Path, Control::Tree, Control::Fold(Side::Tools)];
+        let order = [Control::Fold(Side::Files), Control::Part(Part::Files), Control::Part(Part::Projects), Control::Part(Part::Settings), Control::NewFile, Control::NewFolder, Control::Refresh, Control::Path, Control::Tree, Control::Fold(Side::Tools)];
         assert_eq!(order.map(|_| tab(&mut app, false)), order);
         assert_eq!(tab(&mut app, true), Control::Tree);
         key(&mut app, Key::Towards(Towards::Down));

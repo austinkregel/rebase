@@ -5,7 +5,8 @@ use iced::{Color, Element, Length};
 
 use crate::app::{ANSWER, App, Message};
 use crate::front::{Action, Front, Item, Kind, Menu, Question};
-use crate::look::{self, ACCENT, BODY, FG, HOVER, LINE, MUTED, RED, SUBTLE, TITLE};
+use crate::look::{self, BODY, TITLE};
+use crate::paint;
 
 const MENU: &str = "menu";
 /// How wide a question is at most.
@@ -42,14 +43,14 @@ fn menu(menu: &Menu) -> Element<'_, Message> {
 }
 
 fn one(item: &Item, is_chosen: bool) -> Element<'_, Message> {
-    let color = if item.is_off { SUBTLE } else if item.is_dangerous { RED } else { MUTED };
+    let color = if item.is_off { paint::subtle() } else if item.is_dangerous { paint::red() } else { paint::muted() };
     button(container(look::short(item.label.as_str(), BODY, color)).center_y(Length::Fill))
         .width(Length::Fill)
         .height(Menu::ITEM)
         .padding([0, 12])
         .style(move |_, status| {
             let is_lit = is_chosen || matches!(status, button::Status::Hovered | button::Status::Pressed);
-            button::Style { background: is_lit.then_some(HOVER.into()), ..button::Style::default() }
+            button::Style { background: is_lit.then_some(paint::hover().into()), ..button::Style::default() }
         })
         .on_press_maybe((!item.is_off).then(|| Message::Choose(item.action.clone())))
         .into()
@@ -62,15 +63,15 @@ fn question(question: &Question, is_by_key: bool) -> Element<'_, Message> {
     }
     let field: Element<'_, Message> = match &question.field {
         Some(value) => {
-            let field = look::entry(ANSWER, "", value, BODY, [5, 8].into(), Some(LINE)).on_input(Message::Answer).on_submit(Message::Answered);
+            let field = look::entry(ANSWER, "", value, BODY, [5, 8].into(), Some(paint::line())).on_input(Message::Answer).on_submit(Message::Answered);
             container(field).padding(iced::Padding { top: 8.0, ..iced::Padding::ZERO }).into()
         }
         None => space().into(),
     };
     let content = column![
-        look::words(question.asks.as_str(), TITLE, FG),
+        look::words(question.asks.as_str(), TITLE, paint::fg()),
         field,
-        container(look::words(question.says.as_str(), BODY, MUTED)).padding(iced::Padding { top: 8.0, bottom: 16.0, ..iced::Padding::ZERO }),
+        container(look::words(question.says.as_str(), BODY, paint::muted())).padding(iced::Padding { top: 8.0, bottom: 16.0, ..iced::Padding::ZERO }),
         container(answers).align_right(Length::Fill),
     ];
     container(content)
@@ -84,8 +85,8 @@ fn answer<'a>(label: &'a str, kind: Kind, is_focused: bool, action: &Action) -> 
     let message = Message::Choose(action.clone());
     let back = match kind {
         Kind::Plain => return look::push(label, is_focused, message),
-        Kind::Main => ACCENT,
-        Kind::Danger => RED,
+        Kind::Main => paint::accent(),
+        Kind::Danger => paint::red(),
     };
     look::main_push(label, back, is_focused, message)
 }

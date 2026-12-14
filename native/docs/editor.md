@@ -103,6 +103,7 @@ PHP and Vue are coloured properly, with the crate's `two-face` feature.
     around it look at the text after every change. These are new.
 15. **The program around it chooses the colours of code and the renderer.** The colours are
     Rebase's own (`themes/rebase.tmTheme`, from `src/cm/theme.ts`).
+16. **The program around it chooses how wide a tab character is.** It was always 4 spaces.
 
 ## Files over 2 MB
 

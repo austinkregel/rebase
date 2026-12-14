@@ -7,6 +7,7 @@ mod middle;
 mod notifications;
 mod palette;
 mod projects;
+mod settings;
 mod status;
 mod terminal;
 mod tools;
@@ -17,7 +18,8 @@ use iced::{Element, Length, mouse};
 
 use crate::app::{App, Control, Message};
 use crate::layout::{EDGE, RAIL, Side};
-use crate::look::{self, ACCENT, BG, LINE, SMALL, SUBTLE, SURFACE, Tool, filled, icon};
+use crate::look::{self, SMALL, Tool, filled, icon};
+use crate::paint;
 
 /// The first line of every column.
 const HEAD: f32 = 36.0;
@@ -26,16 +28,16 @@ const REACH: f32 = 3.0;
 
 pub fn view(app: &App) -> Element<'_, Message> {
     let body = responsive(move |window| body(app, window.width));
-    let window = container(column![body, look::line_across(), status::view(app)]).style(filled(BG));
+    let window = container(column![body, look::line_across(), status::view(app)]).style(filled(paint::bg()));
     stack![window, notifications::showing(app), front::view(app)].into()
 }
 
 fn body(app: &App, window: f32) -> Element<'_, Message> {
     let width = |side| app.layout.width(side, window);
-    let side = |side, content| container(content).width(width(side)).height(Length::Fill).clip(true).style(filled(SURFACE));
+    let side = |side, content| container(content).width(width(side)).height(Length::Fill).clip(true).style(filled(paint::surface()));
     let edge = |side| {
         let is_held = app.dragging == Some(side) || (app.dragging.is_none() && app.over == Some(side));
-        container(space().width(EDGE).height(Length::Fill)).style(filled(if is_held { ACCENT } else { LINE }))
+        container(space().width(EDGE).height(Length::Fill)).style(filled(if is_held { paint::accent() } else { paint::line() }))
     };
     let columns = row![
         side(Side::Machines, machines::view(app)),
@@ -85,7 +87,7 @@ fn handle(app: &App, side: Side) -> Element<'_, Message> {
 }
 
 fn tool<'a>(app: &App, drawing: &'static [u8], does: &'a str, size: Tool, control: Control) -> Element<'a, Message> {
-    look::tool(drawing, does, size, SUBTLE, app.is_focused(control), Some(Message::Press(control)))
+    look::tool(drawing, does, size, paint::subtle(), app.is_focused(control), Some(Message::Press(control)))
 }
 
 /// The button that folds a column, or opens it again. It points to where the column goes.
@@ -115,5 +117,5 @@ fn rail<'a>(app: &'a App, side: Side, rest: Element<'a, Message>) -> Element<'a,
 
 /// A sentence where a list would be.
 fn note<'a>(says: impl iced::widget::text::IntoFragment<'a>) -> Element<'a, Message> {
-    container(look::words(says, SMALL, SUBTLE)).padding([8, 10]).into()
+    container(look::words(says, SMALL, paint::subtle())).padding([8, 10]).into()
 }

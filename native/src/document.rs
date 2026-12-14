@@ -555,6 +555,16 @@ impl Document {
         self.lock();
     }
 
+    /// Gives the editor what is set now. The line at the top stays there: with larger letters it
+    /// is further down.
+    pub fn dress(&mut self) {
+        let top = self.editor.visible_range().start;
+        look::dress(&mut self.editor);
+        if self.editor.visible_range().start != top {
+            self.editor.show_at_top(top.0, top.1);
+        }
+    }
+
     /// Only what can be saved can be edited.
     fn lock(&mut self) {
         self.editor.set_read_only(self.not_utf8 || self.is_stale || self.is_without_version());

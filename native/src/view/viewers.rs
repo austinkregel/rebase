@@ -1,6 +1,8 @@
 //! Files that aren't shown as text: pictures, PDFs, archives, bytes, and what Markdown says.
 //! As today's Rebase shows them (`src/components/viewers/`).
 
+use std::cell::Cell;
+
 use iced::font::Weight;
 use iced::widget::canvas::{self, Action, Canvas, Frame, Geometry};
 use iced::widget::markdown::{self, Bullet, HeadingLevel, Highlight, Item, Text as Words, Uri};
@@ -15,8 +17,9 @@ use crate::around::Around;
 use crate::bar::{Bar, Moved};
 use crate::input;
 use crate::keeps::{Keeps, Place};
-use crate::look::{self, ACCENT, ACTIVE, BG, FG, HOVER, LINE, MUTED, ROUND, SMALL, SUBTLE, SURFACE, Tone, Tool, Type, filled, icon, rounded};
+use crate::look::{self, ROUND, SMALL, Tone, Tool, Type, filled, icon, rounded};
 use crate::middle::{self, Message as Change};
+use crate::paint;
 use crate::panes::TabId;
 use crate::tabs::{Preview, Tab};
 use crate::viewers::archive::{self, Archive, Inside, ROW};
@@ -39,7 +42,7 @@ pub fn tools(id: TabId, tab: &Tab) -> Element<'_, Message> {
     if viewer.is_none() && !tab.has_preview() {
         return space().into();
     }
-    let tool = |drawing, does, change| look::tool(drawing, does, Tool::Small, SUBTLE, false, Some(Message::Middle(change)));
+    let tool = |drawing, does, change| look::tool(drawing, does, Tool::Small, paint::subtle(), false, Some(Message::Middle(change)));
     let about = viewer.map(|viewer| look::badge(viewer.about(), Tone::Plain));
     let mut line = row![].push(about).push(space().width(Fill)).align_y(Alignment::Center).spacing(8);
     if let Some(Viewer { shows: Shows::Picture(picture), room: Some(room), .. }) = viewer
@@ -53,7 +56,7 @@ pub fn tools(id: TabId, tab: &Tab) -> Element<'_, Message> {
         let (drawing, does) = if is_preview { (icon::SOURCE, "View Source (Ctrl+Shift+V)") } else { (icon::PREVIEW, "View Preview (Ctrl+Shift+V)") };
         line = line.push(tool(drawing, does, Change::Turn(id)));
     }
-    column![container(line).padding([0, 12]).center_y(HEAD).width(Fill).style(filled(SURFACE)), look::line_across()].into()
+    column![container(line).padding([0, 12]).center_y(HEAD).width(Fill).style(filled(paint::surface())), look::line_across()].into()
 }
 
 /// What is shown in place of the text.
@@ -77,11 +80,11 @@ pub fn body<'a>(app: &'a App, id: TabId, at: &'a Place, viewer: &'a Viewer) -> E
         (Shows::Pdf(shown), Some(room)) => pages(id, at, shown, room),
         (Shows::Bytes(shown), Some(_)) => rows(id, viewer.size, shown),
     };
-    measured(id, app.scale, content)
+    measured(id, app.scale(), content)
 }
 
 fn quiet<'a>(says: impl Into<String>) -> Element<'a, Message> {
-    let says = look::words(says.into(), SMALL, SUBTLE).align_x(Alignment::Center).wrapping(Wrapping::WordOrGlyph);
+    let says = look::words(says.into(), SMALL, paint::subtle()).align_x(Alignment::Center).wrapping(Wrapping::WordOrGlyph);
     center(container(says).max_width(420.0)).padding(16).into()
 }
 
@@ -114,13 +117,18 @@ fn picture<'a>(id: TabId, at: &'a Place, picture: &'a Picture, room: Room) -> El
 struct Board;
 
 impl<M> canvas::Program<M> for Board {
-    type State = canvas::Cache;
+    /// With the colour that it was drawn with.
+    type State = (canvas::Cache, Cell<Option<Color>>);
 
-    fn draw(&self, cache: &canvas::Cache, renderer: &Renderer, _: &Theme, bounds: Rectangle, _: mouse::Cursor) -> Vec<Geometry> {
+    fn draw(&self, (cache, drawn): &Self::State, renderer: &Renderer, _: &Theme, bounds: Rectangle, _: mouse::Cursor) -> Vec<Geometry> {
         const SIDE: f32 = 10.0;
         const DARK: Color = Color { a: 0.12, ..color!(0x808080) };
+        let back = paint::surface();
+        if drawn.replace(Some(back)) != Some(back) {
+            cache.clear();
+        }
         vec![cache.draw(renderer, bounds.size(), |frame| {
-            frame.fill_rectangle(Point::ORIGIN, bounds.size(), SURFACE);
+            frame.fill_rectangle(Point::ORIGIN, bounds.size(), back);
             for y in 0..(bounds.height / SIDE).ceil() as u32 {
                 for x in (y % 2..(bounds.width / SIDE).ceil() as u32).step_by(2) {
                     frame.fill_rectangle(Point::new(x as f32 * SIDE, y as f32 * SIDE), Size::new(SIDE, SIDE), DARK);
@@ -146,7 +154,7 @@ fn pages<'a>(id: TabId, at: &'a Place, pdf: &'a Pdf, room: Room) -> Element<'a, 
     });
     let pages = Column::with_children(pages).spacing(pdf::GAP).width(Fill).align_x(Alignment::Center).padding(pdf::PAD);
     let pages = Keeps::new(at, look::scrolling(middle::scrolled(id), pages).width(Fill).height(Fill));
-    container(pages).style(filled(SURFACE)).into()
+    container(pages).style(filled(paint::surface())).into()
 }
 
 /// The rows of the bytes that are in view.
@@ -194,9 +202,9 @@ impl canvas::Program<Said> for Rows<'_> {
                     ..canvas::Text::default()
                 });
             };
-            write(format!("{at:0digits$x}"), PAD, SUBTLE);
-            write(numbers(row), numbers_at, FG);
-            write(letters(row), letters_at, MUTED);
+            write(format!("{at:0digits$x}"), PAD, paint::subtle());
+            write(numbers(row), numbers_at, paint::fg());
+            write(letters(row), letters_at, paint::muted());
         }
         vec![frame.into_geometry()]
     }
@@ -232,7 +240,7 @@ fn entries<'a>(app: &App, id: TabId, at: &'a Place, viewer: &'a Viewer, archive:
         };
         let name = look::fitted_path(&entry.name, SMALL, list_width - 2.0 * SIDE - ICON - 2.0 * BETWEEN - look::width(&size, look::MICRO));
         let is_cut = name != entry.name;
-        let content = row![look::icon(drawing, ICON, SUBTLE), look::short_wide(name, SMALL, FG), look::words(size, look::MICRO, SUBTLE)];
+        let content = row![look::icon(drawing, ICON, paint::subtle()), look::short_wide(name, SMALL, paint::fg()), look::words(size, look::MICRO, paint::subtle())];
         let is_chosen = archive.chosen == Some(number);
         let content = content.spacing(BETWEEN).align_y(Alignment::Center);
         let line = look::row_button(content, ROW, Padding::ZERO.horizontal(SIDE), is_chosen, false, says(id, Said::Choose(number)));
@@ -258,9 +266,9 @@ fn entries<'a>(app: &App, id: TabId, at: &'a Place, viewer: &'a Viewer, archive:
         (Inside::Picture(shown), Some(room)) => picture(id, at, shown, room),
         (Inside::Picture(_), None) => space().into(),
     };
-    let list = container(list).width(list_width).height(Fill).style(filled(SURFACE));
-    let line = container(space().width(1).height(Fill)).style(filled(LINE));
-    row![list, line, measured(id, app.scale, Apart::new(archive.chosen, inside).into())].into()
+    let list = container(list).width(list_width).height(Fill).style(filled(paint::surface()));
+    let line = container(space().width(1).height(Fill)).style(filled(paint::line()));
+    row![list, line, measured(id, app.scale(), Apart::new(archive.chosen, inside).into())].into()
 }
 
 /// The size of the text that Markdown is written in, and how far apart its lines are.
@@ -270,12 +278,12 @@ const LINES: f32 = 1.65;
 fn settings() -> markdown::Settings {
     let style = markdown::Style {
         font: look::FONT,
-        inline_code_highlight: Highlight { background: HOVER.into(), border: Border { radius: ROUND.into(), ..Border::default() } },
+        inline_code_highlight: Highlight { background: paint::hover().into(), border: Border { radius: ROUND.into(), ..Border::default() } },
         inline_code_padding: [0, 4].into(),
-        inline_code_color: FG,
+        inline_code_color: paint::fg(),
         inline_code_font: look::FONT,
         code_block_font: look::FONT,
-        link_color: ACCENT,
+        link_color: paint::accent(),
     };
     markdown::Settings {
         h1_size: (TEXT * 1.7).into(),
@@ -322,7 +330,7 @@ impl Written {
                 Bullet::Point { items } => (items, mark(number), width),
                 Bullet::Task { items, done } => (items, if *done { "[x]" } else { "[ ]" }.to_owned(), 3.0 * TEXT * look::LETTER),
             };
-            let mark = look::words(mark, Type { size: TEXT, height: TEXT * LINES }, SUBTLE).width(width.ceil());
+            let mark = look::words(mark, Type { size: TEXT, height: TEXT * LINES }, paint::subtle()).width(width.ceil());
             row![mark, markdown::view_with(items, settings, &Written { id: self.id })].spacing(8).into()
         });
         Column::with_children(lines).spacing(4).padding(Padding { left: 8.0, ..Padding::ZERO }).into()
@@ -336,8 +344,8 @@ impl<'a> markdown::Viewer<'a, Uri> for Written {
 
     /// Only what is written about it: the picture itself would have to be read, too.
     fn image(&self, settings: markdown::Settings, link: &'a Uri, _: &'a str, about: &Words) -> Element<'a, Uri> {
-        let content = row![look::icon(icon::PICTURE, 14.0, SUBTLE), line(about, settings, SMALL.size)].spacing(6).align_y(Alignment::Center);
-        let shown = container(content).padding([2, 8]).style(rounded(SURFACE, Some(LINE), ROUND));
+        let content = row![look::icon(icon::PICTURE, 14.0, paint::subtle()), line(about, settings, SMALL.size)].spacing(6).align_y(Alignment::Center);
+        let shown = container(content).padding([2, 8]).style(rounded(paint::surface(), Some(paint::line()), ROUND));
         look::hint(shown, link.as_str())
     }
 
@@ -361,9 +369,9 @@ impl<'a> markdown::Viewer<'a, Uri> for Written {
     }
 
     fn code_block(&self, settings: markdown::Settings, _: Option<&'a str>, code: &'a str, _: &'a [Words]) -> Element<'a, Uri> {
-        let code = look::words(code.trim_end_matches('\n'), Type { size: settings.code_size.0, height: 18.0 }, FG).wrapping(Wrapping::None);
+        let code = look::words(code.trim_end_matches('\n'), Type { size: settings.code_size.0, height: 18.0 }, paint::fg()).wrapping(Wrapping::None);
         let code = look::sideways(container(code).padding([14, 16]));
-        container(code).width(Fill).style(rounded(SURFACE, Some(LINE), 6.0)).into()
+        container(code).width(Fill).style(rounded(paint::surface(), Some(paint::line()), 6.0)).into()
     }
 
     fn unordered_list(&self, settings: markdown::Settings, bullets: &'a [Bullet]) -> Element<'a, Uri> {
@@ -378,7 +386,7 @@ impl<'a> markdown::Viewer<'a, Uri> for Written {
     fn quote(&self, settings: markdown::Settings, contents: &'a [Item]) -> Element<'a, Uri> {
         let content = container(markdown::view_with(contents, settings, &Written { id: self.id })).padding(Padding { left: 17.0, ..Padding::ZERO });
         // Over what is said, so that it gets as high.
-        let line = container(space().width(3).height(Fill)).style(filled(ACTIVE));
+        let line = container(space().width(3).height(Fill)).style(filled(paint::active()));
         stack![content, line].into()
     }
 
@@ -388,6 +396,6 @@ impl<'a> markdown::Viewer<'a, Uri> for Written {
 
     fn table(&self, settings: markdown::Settings, columns: &'a [markdown::Column], rows: &'a [markdown::Row]) -> Element<'a, Uri> {
         let table = markdown::table(self, markdown::Settings { spacing: 12.into(), ..settings }, columns, rows);
-        container(table).style(rounded(BG, Some(LINE), ROUND)).into()
+        container(table).style(rounded(paint::bg(), Some(paint::line()), ROUND)).into()
     }
 }

@@ -79,7 +79,7 @@ impl Line<'_> {
 impl App {
     /// What the column with the files can be about now.
     pub fn parts(&self) -> impl Iterator<Item = Part> + use<> {
-        [Part::Files, Part::Projects].into_iter().chain(self.layout.project.is_some().then_some(Part::Project))
+        [Part::Files, Part::Projects].into_iter().chain(self.layout.project.is_some().then_some(Part::Project)).chain([Part::Settings])
     }
 
     /// The project that the window is for.
@@ -115,6 +115,7 @@ impl App {
                     }
                 }
             }
+            Part::Settings => {}
         }
         lines
     }
@@ -146,7 +147,7 @@ impl App {
     pub(super) fn shown_trees(&self) -> Vec<Of> {
         match self.layout.part {
             Part::Projects => self.projects.all().iter().filter(|it| self.is_unfolded(&it.id)).map(|it| Of::Project(it.id.clone())).collect(),
-            Part::Files | Part::Project => self.of().into_iter().collect(),
+            Part::Files | Part::Project | Part::Settings => self.of().into_iter().collect(),
         }
     }
 
@@ -777,11 +778,11 @@ mod tests {
         // The next start is in it, too.
         let mut next = App::new(app.access.clone(), None, 1.0);
         assert_eq!((next.middle.project(), next.middle.shown().map(|(_, tab)| tab.name())), (Some(ids[0].as_str()), Some("b.rs")));
-        let parts = [Part::Files, Part::Projects, Part::Project];
+        let parts = [Part::Files, Part::Projects, Part::Project, Part::Settings];
         assert_eq!(next.parts().collect::<Vec<_>>(), parts);
         next.focus = Some(Control::Project);
         key(&mut next, Key::Enter);
-        assert_eq!((next.middle.project(), next.layout.part, next.parts().count()), (None, Part::Files, 2));
+        assert_eq!((next.middle.project(), next.layout.part, next.parts().count()), (None, Part::Files, 3));
         assert!(next.layout.is_open(Side::Machines));
         assert_eq!(next.middle.shown().map(|(_, tab)| tab.name()), Some("elsewhere"));
     }
