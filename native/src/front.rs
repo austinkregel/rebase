@@ -28,6 +28,12 @@ pub enum Action {
     /// Asks first.
     Delete(String),
     Change { machine: String, change: Change, force: bool },
+    /// Opens a terminal, in a folder if one is named. Asks for the account if it isn't known.
+    Terminal { machine: String, folder: Option<String>, user: Option<String> },
+    Paste(TabId),
+    SelectAll(TabId),
+    Clear(TabId),
+    Find(TabId),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -81,6 +87,8 @@ pub enum Kind {
 pub struct Question {
     pub asks: String,
     pub says: String,
+    /// What was typed so far, if something has to be.
+    pub field: Option<String>,
     pub answers: Vec<(String, Kind, Action)>,
     pub chosen: usize,
 }
@@ -95,7 +103,7 @@ impl Question {
     /// About something with no way back. Enter alone doesn't do it.
     pub fn dangerous(asks: String, says: String, does: &str, action: Action) -> Question {
         let answers = vec![("Cancel".to_owned(), Kind::Plain, Action::Nothing), (does.to_owned(), Kind::Danger, action)];
-        Question { asks, says, answers, chosen: 0 }
+        Question { asks, says, field: None, answers, chosen: 0 }
     }
 }
 
@@ -207,7 +215,7 @@ mod tests {
     fn a_question_always_has_an_answer() {
         let answer = |label: &str, action| (label.to_owned(), Kind::Plain, action);
         let answers = vec![answer("Cancel", Action::Nothing), answer("Drop", Action::Drop(vec![])), answer("Save", Action::SaveAndClose(vec![]))];
-        let mut front = Front::Question(Question { asks: "?".into(), says: String::new(), answers, chosen: 2 });
+        let mut front = Front::Question(Question { asks: "?".into(), says: String::new(), field: None, answers, chosen: 2 });
         assert_eq!(front.chosen(), Some(Action::SaveAndClose(vec![])));
         front.step(Towards::In);
         assert_eq!(front.chosen(), Some(Action::Nothing));

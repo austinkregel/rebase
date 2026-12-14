@@ -8,19 +8,22 @@ use iced::widget::operation::{self, AbsoluteOffset, RelativeOffset};
 use iced::{Point, Rectangle, Subscription, Task, clipboard, event};
 use sunday_kit::account::Access;
 use sunday_kit::console;
+use sunday_kit::terminal::{self, Wish};
 use sunday_kit::unsaved::Teller;
 
 use crate::around::place_of;
 use crate::connection::{self, Answer, Change, Command, Event, Handle, NotChanged, State};
 use crate::files::{Kind, Named, Place, Towards, Tree};
-use crate::front::{Action, Front, Item, Menu, Question};
-use crate::input::{self, Key, Shortcut};
+use crate::front::{self, Action, Front, Item, Menu, Question};
+use crate::input::{self, Key, Reach, Shortcut};
 use crate::layout::{Layout, Side};
+use crate::look;
 use crate::machines::Machines;
 use crate::middle::{self, Middle, Out};
-use crate::panes::Pane;
+use crate::panes::{Pane, TabId};
 use crate::paths;
-use crate::tabs::Act;
+use crate::tabs::{Act, Notice};
+use crate::terminals::{self, Start};
 
 pub const SEARCH: &str = "search";
 pub const PATH: &str = "path";
@@ -28,6 +31,10 @@ pub const TREE: &str = "tree";
 /// The field for a name, in the tree.
 pub const NAME: &str = "name";
 pub const MACHINES: &str = "machines";
+/// The field for what is looked for in a terminal.
+pub const FIND: &str = "find";
+/// The field in a question.
+pub const ANSWER: &str = "answer";
 /// The height of a line in the tree.
 pub const ROW: f32 = 22.0;
 /// Rows drawn above and below what shows, so that scrolling never uncovers a gap.
@@ -56,6 +63,11 @@ pub enum Control {
     Text,
     /// The button in the line above a text.
     Act,
+    NewTerminal,
+    /// The field for what is looked for in a terminal.
+    Find,
+    /// The field in a question that is in front of the window.
+    Answer,
 }
 
 /// Where F6 goes.
@@ -70,10 +82,13 @@ enum Region {
 pub enum Message {
     Connection(Event),
     Key(Key),
-    Shortcut(Shortcut),
+    Shortcut(Shortcut, Reach),
     Middle(middle::Message),
     /// In a menu, or as the answer to a question.
     Choose(Action),
+    /// What is typed in a question, and Enter there.
+    Answer(String),
+    Answered,
     /// A button.
     Press(Control),
     Machine(String),
@@ -110,6 +125,8 @@ pub enum Message {
 pub struct App {
     /// Sunday wants to know what would be lost if it closed Rebase.
     teller: Option<Teller>,
+    /// Pixels of the screen to one of the design's.
+    pub scale: f32,
     pub access: Access,
     handle: Option<Handle>,
     pub state: State,
@@ -123,6 +140,8 @@ pub struct App {
     /// What machines were asked to change and haven't answered, and how many there have been.
     changes: BTreeMap<u64, Asked>,
     asked: u64,
+    /// The terminals that others on this device were told to leave alone.
+    kept: Option<BTreeSet<String>>,
     /// What has to be answered first.
     pub front: Option<Front>,
     pub dragging: Option<Side>,
@@ -149,11 +168,12 @@ struct Asked {
 }
 
 impl App {
-    pub fn new(access: Access, teller: Option<Teller>) -> App {
+    pub fn new(access: Access, teller: Option<Teller>, scale: f32) -> App {
         let (mut layout, problem) = Layout::load(&access.state_directory);
         let middle = Middle::load(std::mem::take(&mut layout.tabs));
         let mut app = App {
             teller,
+            scale,
             access,
             handle: None,
             state: State::Connecting,
@@ -164,6 +184,7 @@ impl App {
             middle,
             changes: BTreeMap::new(),
             asked: 0,
+            kept: None,
             front: None,
             dragging: None,
             over: None,
@@ -205,12 +226,28 @@ impl App {
                 self.by_key = true;
                 task = self.key(key);
             }
-            Message::Shortcut(shortcut) => {
+            // The terminal has had it.
+            Message::Shortcut(_, Reach::NotInTerminals) if self.is_in_terminal() => {}
+            Message::Shortcut(shortcut, _) => {
                 self.by_key = true;
                 task = self.shortcut(shortcut);
             }
             Message::Middle(message) => task = self.middle.update(message).map(Message::Middle),
             Message::Choose(action) => task = self.act(action),
+            Message::Answer(value) => {
+                let about = match &self.front {
+                    Some(Front::Question(Question { answers, .. })) => answers.last().map(|(_, _, action)| action.clone()),
+                    _ => None,
+                };
+                if let Some(Action::Terminal { machine, folder, .. }) = about {
+                    self.ask_account(machine, folder, value);
+                }
+            }
+            Message::Answered => {
+                if let Some(action) = self.front.as_ref().and_then(Front::chosen) {
+                    task = self.act(action);
+                }
+            }
             Message::Press(control) => {
                 self.focus = Some(control);
                 task = self.press(control);
@@ -280,7 +317,11 @@ impl App {
             Message::Clicked => {
                 self.by_key = false;
                 let ask = |field, control| operation::is_focused(field).map(move |yes| Message::InField(control, yes));
-                task = Task::batch([ask(SEARCH, Control::Search), ask(PATH, Control::Path), ask(NAME, Control::Name)]);
+                task = match self.keyboard() {
+                    // A question keeps the keyboard in its field.
+                    Some(Control::Answer) => operation::focus(ANSWER),
+                    _ => Task::batch([ask(SEARCH, Control::Search), ask(PATH, Control::Path), ask(NAME, Control::Name), ask(FIND, Control::Find)]),
+                };
             }
             Message::Released => task = self.middle.update(middle::Message::LetGo).map(Message::Middle),
             Message::InField(control, true) => {
@@ -304,6 +345,8 @@ impl App {
             Some(Control::Name) => Task::batch([operation::focus(NAME), operation::select_all(NAME)]),
             Some(Control::Search) => operation::focus(SEARCH),
             Some(Control::Path) => operation::focus(PATH),
+            Some(Control::Find) => Task::batch([operation::focus(FIND), operation::select_all(FIND)]),
+            Some(Control::Answer) => Task::batch([operation::focus(ANSWER), operation::select_all(ANSWER)]),
             // Focusing what isn't a widget takes the keyboard away from the fields.
             _ => operation::focus("nothing"),
         };
@@ -312,19 +355,33 @@ impl App {
 
     /// What has the keyboard. Nothing in the window does while something is in front of it.
     fn keyboard(&self) -> Option<Control> {
-        self.focus.filter(|_| self.front.is_none())
+        match &self.front {
+            None => self.focus,
+            Some(Front::Question(question)) if question.field.is_some() => Some(Control::Answer),
+            Some(_) => None,
+        }
+    }
+
+    /// Whether the keyboard is a terminal's.
+    fn is_in_terminal(&self) -> bool {
+        self.keyboard() == Some(Control::Text) && self.middle.is_typing() && self.middle.shown_terminal().is_some()
     }
 
     /// Does what the middle needs from the rest of the window, and tells it who has the keyboard.
     fn settle(&mut self) -> Task<Message> {
         self.middle.ask(&self.there);
         let mut is_changed = false;
+        let mut tasks = Vec::new();
         for out in self.middle.out() {
             match out {
                 Out::Ask(command) => self.handle.as_ref().expect("a file is only open once there was a connection").send(command),
                 Out::Focus => self.focus = Some(Control::Text),
                 Out::Menu(menu) => self.front = Some(Front::Menu(menu)),
                 Out::Question(question) => self.front = Some(Front::Question(question)),
+                Out::Start(id, start) => tasks.push(self.start(id, start)),
+                Out::End(start) => self.end(start),
+                Out::Find => self.focus = Some(Control::Find),
+                Out::Problem(problem) => self.problem = Some(problem),
                 Out::Changed => is_changed = true,
             }
         }
@@ -337,17 +394,97 @@ impl App {
         if self.focus == Some(Control::Act) && self.offer().is_none() {
             self.focus = Some(Control::Text);
         }
-        if self.focus == Some(Control::Text) && self.middle.shown().is_none() {
+        if self.focus == Some(Control::Find) && self.middle.finding.is_none() {
+            self.focus = Some(Control::Text);
+        }
+        if self.focus == Some(Control::Text) && self.middle.panes.is_empty() {
             self.focus = self.tree().is_some().then_some(Control::Tree);
         }
         let has_keyboard = self.keyboard() == Some(Control::Text);
-        self.middle.settle(has_keyboard).map(Message::Middle)
+        tasks.push(self.middle.settle(has_keyboard).map(Message::Middle));
+        Task::batch(tasks)
+    }
+
+    fn follow(&self, start: Start) -> (terminal::Terminal, iced::futures::channel::mpsc::UnboundedReceiver<terminal::Happening>) {
+        let name = self.machines.get(&start.machine).expect("it answers").name().to_owned();
+        let place = terminal::Place { machine: start.machine, name, user: start.user };
+        terminal::start(self.access.clone(), place, start.session, look::terminal())
+    }
+
+    /// Starts a terminal, on a thread of its own with a connection of its own.
+    fn start(&mut self, id: TabId, start: Start) -> Task<Message> {
+        let number = start.number;
+        let (following, happened) = self.follow(start);
+        self.middle.started(id, following);
+        Task::run(happened, move |happening| Message::Middle(middle::Message::Happened(id, number, happening)))
+    }
+
+    /// Ends a terminal of an earlier start, whose tab is closed.
+    fn end(&mut self, start: Start) {
+        if self.answers(&start.machine) {
+            self.follow(start).0.wishes.send(Wish::End);
+        } else {
+            self.problem = Some("The terminal goes on: its machine can't be told to end it now".into());
+        }
+    }
+
+    /// The account to open a terminal with: the last one here, or else the last one on Home.
+    fn account(&self, machine: &str) -> Option<String> {
+        self.layout.accounts.get(machine).cloned().or_else(|| self.access.login(machine))
+    }
+
+    /// Opens a terminal, or asks for the account if that isn't named.
+    fn open_terminal(&mut self, machine: String, folder: Option<String>, user: Option<String>) {
+        let can_open = match self.machines.get(&machine) {
+            Some(it) if self.answers(&machine) => it.terminal().map_err(|why| format!("{} doesn't open terminals: {why}", it.name())),
+            Some(it) => Err(format!("{} is offline", it.name())),
+            None => Err("This server is gone from your account".into()),
+        };
+        if let Err(why) = can_open {
+            self.problem = Some(why);
+            return;
+        }
+        match user.as_deref().map(str::trim) {
+            None => {
+                let account = self.account(&machine).unwrap_or_default();
+                self.ask_account(machine, folder, account);
+            }
+            Some("") => self.ask_account(machine, folder, String::new()),
+            Some(user) => {
+                let user = user.to_owned();
+                self.layout.accounts.insert(machine.clone(), user.clone());
+                self.middle.open_terminal(machine, user, folder);
+                self.save();
+            }
+        }
+    }
+
+    /// Asks with which account. The words are those of Home's picker.
+    fn ask_account(&mut self, machine: String, folder: Option<String>, value: String) {
+        let Some(it) = self.machines.get(&machine) else { return };
+        let says = if it.asks_password(value.trim()) {
+            "The name you sign in to it with. Its password is asked for there."
+        } else {
+            "This machine opens it without a password."
+        };
+        let answers = vec![
+            ("Cancel".to_owned(), front::Kind::Plain, Action::Nothing),
+            ("Open".to_owned(), front::Kind::Main, Action::Terminal { machine: machine.clone(), folder, user: Some(value.clone()) }),
+        ];
+        let asks = format!("Account on {}", it.name());
+        self.front = Some(Front::Question(Question { asks, says: says.into(), field: Some(value), answers, chosen: 1 }));
     }
 
     /// What the line above the active text offers to do.
     fn offer(&self) -> Option<Act> {
-        let (_, tab) = self.middle.shown()?;
-        tab.notice(self.answers(&tab.machine))?.act
+        self.notice(self.middle.panes.shown()?)?.act
+    }
+
+    /// What is special about what is in a tab.
+    pub fn notice(&self, id: TabId) -> Option<Notice> {
+        let machine = self.middle.machine(id);
+        let name = self.machines.get(machine).map_or(machine, |it| it.name());
+        self.middle.notice(id, self.answers(machine), name)
     }
 
     /// Outside its field, a path that was begun is given up, and the field shows where the tree
@@ -505,9 +642,22 @@ impl App {
             let (file, new) = (Named::NewFile { folder: folder.to_owned() }, Named::NewFolder { folder: folder.to_owned() });
             [Item::new("New File", Action::Name(file)).off_if(is_off), Item::new("New Folder", Action::Name(new)).off_if(is_off)]
         };
-        let Some(path) = path else { return Some(new(&tree.place.root).to_vec()) };
+        let machine = self.machine()?;
+        let terminal = |folder: &str| {
+            let action = Action::Terminal { machine: machine.to_owned(), folder: Some(folder.to_owned()), user: self.account(machine) };
+            Item::new("Open in Terminal", action).off_if(is_off || !terminals::can_go_to(folder))
+        };
+        let Some(path) = path else {
+            let mut items = new(&tree.place.root).to_vec();
+            items.push(terminal(&tree.place.root));
+            return Some(items);
+        };
         let mut items = match tree.entry(path)?.kind {
-            Kind::Dir => new(path).to_vec(),
+            Kind::Dir => {
+                let mut items = new(path).to_vec();
+                items.push(terminal(path));
+                items
+            }
             Kind::File => vec![Item::new("Open", Action::Open(path.to_owned()))],
         };
         items.push(Item::new("Rename", Action::Name(Named::Rename { path: path.to_owned() })).off_if(is_off));
@@ -648,6 +798,14 @@ impl App {
             log::error!("{why}");
             self.problem = Some(why);
         }
+        let sessions = self.middle.sessions();
+        if self.kept.as_ref() != Some(&sessions) {
+            if let Err(why) = terminal::keep(&self.access.state_directory, &sessions) {
+                log::error!("{why}");
+                self.problem = Some(why);
+            }
+            self.kept = Some(sessions);
+        }
     }
 
     fn go(&mut self) {
@@ -690,10 +848,17 @@ impl App {
         if self.focus == Some(Control::Text) {
             controls.push(Control::Text);
         }
+        if self.middle.finding.is_some() {
+            controls.push(Control::Find);
+        }
         if self.offer().is_some() {
             controls.push(Control::Act);
         }
-        controls.extend([Control::Fold(Side::Tools), Control::Home]);
+        controls.push(Control::Fold(Side::Tools));
+        if self.is_there() {
+            controls.push(Control::NewTerminal);
+        }
+        controls.push(Control::Home);
         controls
     }
 
@@ -747,9 +912,13 @@ impl App {
                 Some(Control::Machines) => return self.step_machines(towards),
                 // From the field into what it found.
                 Some(Control::Search) if towards == Towards::Down && self.machine_at().is_some() => self.focus = Some(Control::Machines),
+                Some(Control::Find) if matches!(towards, Towards::Up | Towards::Down) => {
+                    return self.middle.update(middle::Message::FindNext { back: towards == Towards::Up }).map(Message::Middle);
+                }
                 _ => {}
             },
             Key::Escape => match self.focus {
+                Some(Control::Find) => self.middle.find_no_more(),
                 Some(Control::Search) => self.search.clear(),
                 Some(Control::Path) => self.typed = None,
                 Some(Control::Name) => self.change_tree(Tree::stop_naming),
@@ -770,8 +939,20 @@ impl App {
         if self.front.is_some() {
             return Task::none();
         }
-        let shown = self.middle.shown().map(|(id, _)| id);
+        let shown = self.middle.panes.shown();
+        let terminal = self.middle.shown_terminal().map(|(id, _)| id);
         match (shortcut, shown) {
+            (Shortcut::Terminal, _) => self.new_terminal(),
+            (Shortcut::Find, _) => {
+                if let Some(id) = terminal {
+                    self.middle.find(id);
+                }
+            }
+            (Shortcut::Clear, _) => {
+                if let Some(id) = terminal {
+                    return self.middle.update(middle::Message::Clear(id)).map(Message::Middle);
+                }
+            }
             (Shortcut::Save, Some(id)) => self.middle.save_tab(id, false),
             (Shortcut::Close, Some(id)) => self.middle.close(vec![id]),
             (Shortcut::Turn { back }, Some(_)) => self.middle.turn(back),
@@ -783,13 +964,25 @@ impl App {
         Task::none()
     }
 
+    /// Opens one on the machine of the terminal that has the keyboard, or else on the one whose
+    /// files are shown.
+    fn new_terminal(&mut self) {
+        if let Some((_, it)) = self.middle.shown_terminal().filter(|_| self.is_in_terminal()) {
+            let (machine, user) = (it.machine.clone(), it.user.clone());
+            self.open_terminal(machine, None, Some(user));
+        } else if let Some(machine) = self.machine().map(str::to_owned) {
+            let user = self.account(&machine);
+            self.open_terminal(machine, None, user);
+        }
+    }
+
     /// The column that a control is in.
     fn column(control: Control) -> Option<Side> {
         match control {
             Control::Search | Control::Machines => Some(Side::Machines),
             Control::Up | Control::NewFile | Control::NewFolder | Control::Refresh | Control::Path | Control::Tree | Control::Name => Some(Side::Files),
             Control::Fold(side) => Some(side),
-            Control::Home | Control::SignIn | Control::Text | Control::Act => None,
+            Control::Home | Control::SignIn | Control::Text | Control::Act | Control::NewTerminal | Control::Find | Control::Answer => None,
         }
     }
 
@@ -813,7 +1006,7 @@ impl App {
             regions.extend(self.middle.panes.in_order().into_iter().map(Region::Part));
         }
         let now = match self.focus {
-            Some(Control::Text | Control::Act) => Some(Region::Part(self.middle.panes.active())),
+            Some(Control::Text | Control::Act | Control::Find) => Some(Region::Part(self.middle.panes.active())),
             Some(control) => Self::column(control).and_then(|side| match side {
                 Side::Machines => Some(Region::Machines),
                 Side::Files => Some(Region::Files),
@@ -854,7 +1047,8 @@ impl App {
             Action::Name(named) => self.name(named),
             Action::Delete(path) => self.ask_to_delete(path),
             Action::Change { machine, change, force } => self.change(machine, change, force),
-            action => self.middle.act(action),
+            Action::Terminal { machine, folder, user } => self.open_terminal(machine, folder, user),
+            action => return self.middle.act(action).map(Message::Middle),
         }
         Task::none()
     }
@@ -883,7 +1077,7 @@ impl App {
             }
             Control::Fold(side) => self.fold(side),
             Control::Act => {
-                if let (Some(act), Some((id, _))) = (self.offer(), self.middle.shown()) {
+                if let (Some(act), Some(id)) = (self.offer(), self.middle.panes.shown()) {
                     return self.middle.update(middle::Message::Act(id, act)).map(Message::Middle);
                 }
             }
@@ -900,7 +1094,8 @@ impl App {
                 }
             }
             Control::Refresh => self.change_tree(Tree::read_again),
-            Control::Search | Control::Machines | Control::Path | Control::Tree | Control::Name | Control::Text => {}
+            Control::NewTerminal => self.new_terminal(),
+            Control::Search | Control::Machines | Control::Path | Control::Tree | Control::Name | Control::Text | Control::Find | Control::Answer => {}
         }
         Task::none()
     }
@@ -953,7 +1148,7 @@ pub mod tests {
 
     pub fn app(name: &str) -> (App, Mailbox<Command>) {
         let server = Server::parse("https://machines.example.com").expect("an address");
-        let mut app = App::new(Access { server, state_directory: temporary_directory(name) }, None);
+        let mut app = App::new(Access { server, state_directory: temporary_directory(name) }, None, 1.0);
         let (handle, asked) = test_handle();
         hear(&mut app, Event::Ready(handle));
         (app, asked)
@@ -1012,7 +1207,7 @@ pub mod tests {
         let _ = first.update(Message::Press(Control::Fold(Side::Tools)));
         drop(mailbox);
 
-        let mut app = App::new(first.access.clone(), None);
+        let mut app = App::new(first.access.clone(), None, 1.0);
         let (handle, mailbox) = test_handle();
         hear(&mut app, Event::Ready(handle));
         assert_eq!(asked(&mailbox).len(), 0, "not before the machine is known to be there");
@@ -1149,7 +1344,7 @@ pub mod tests {
         let _ = app.update(Message::Grab(Side::Machines));
         let _ = app.update(Message::Drag { pointer: 350.0, window: 1504.0 });
         let _ = app.update(Message::LetGo);
-        assert_eq!(width(&App::new(app.access.clone(), None)), 350.0);
+        assert_eq!(width(&App::new(app.access.clone(), None, 1.0)), 350.0);
     }
 
     /// Opens a file, and answers with its text.
@@ -1187,7 +1382,7 @@ pub mod tests {
             key(&mut app, it);
         }
         assert_eq!((app.focus, app.tree().and_then(Tree::selected_row)), (Some(Control::Text), row));
-        let shortcut = |app: &mut App, it| drop(app.update(Message::Shortcut(it)));
+        let shortcut = |app: &mut App, it| drop(app.update(Message::Shortcut(it, Reach::NotInTerminals)));
         shortcut(&mut app, Shortcut::Turn { back: true });
         assert_eq!(name(&app).as_deref(), Some("a.txt"));
         // Out, and round.
@@ -1217,13 +1412,13 @@ pub mod tests {
         let (mut app, mailbox) = with_files("app-question");
         typed(&mut app, "more ");
         assert_eq!(app.middle.unsaved().count(), 1);
-        let _ = app.update(Message::Shortcut(Shortcut::Close));
+        let _ = app.update(Message::Shortcut(Shortcut::Close, Reach::NotInTerminals));
         assert!(matches!(app.front, Some(Front::Question(_))) && !app.middle.is_typing());
-        let _ = app.update(Message::Shortcut(Shortcut::Close));
+        let _ = app.update(Message::Shortcut(Shortcut::Close, Reach::NotInTerminals));
         assert!(app.front.is_some() && !app.is_focused(Control::Text), "nothing else has the keyboard");
         key(&mut app, Key::Escape);
         assert!(app.front.is_none() && app.middle.is_typing() && app.middle.unsaved().count() == 1);
-        let _ = app.update(Message::Shortcut(Shortcut::Close));
+        let _ = app.update(Message::Shortcut(Shortcut::Close, Reach::NotInTerminals));
         key(&mut app, Key::Enter);
         let Some(Command::Patch { id, path, .. }) = mailbox.take() else { panic!("it is saved") };
         assert_eq!(path, "/b.txt");
@@ -1231,7 +1426,7 @@ pub mod tests {
         assert_eq!(app.middle.shown().map(|(_, tab)| tab.name()), Some("a.txt"));
         assert!(app.middle.is_typing());
         // The next start has what is left.
-        let next = App::new(app.access.clone(), None);
+        let next = App::new(app.access.clone(), None, 1.0);
         assert_eq!(next.middle.shown().map(|(_, tab)| tab.path.as_str()), Some("/a.txt"));
     }
 
@@ -1239,12 +1434,12 @@ pub mod tests {
     fn what_is_offered_can_be_reached() {
         let (mut app, mailbox) = with_files("app-offer");
         typed(&mut app, "more ");
-        let _ = app.update(Message::Shortcut(Shortcut::Save));
+        let _ = app.update(Message::Shortcut(Shortcut::Save, Reach::NotInTerminals));
         let Some(Command::Patch { id, .. }) = mailbox.take() else { panic!("it is saved") };
         hear(&mut app, Event::Answer(Answer::Patched { id, answer: Err(NotSaved::Protected) }));
         app.focus = Some(Control::Home);
         key(&mut app, Key::Tab { back: true });
-        assert_eq!(app.focus, Some(Control::Fold(Side::Tools)));
+        assert_eq!(app.focus, Some(Control::NewTerminal));
         while app.focus != Some(Control::Act) {
             key(&mut app, Key::Tab { back: true });
             assert_ne!(app.focus, Some(Control::Home), "it was passed by");

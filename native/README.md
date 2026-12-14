@@ -4,8 +4,8 @@ Rebase as a program for Sunday, written with [iced](https://iced.rs): no web vie
 Rebase's own look. The app in the rest of this repository is not touched by it.
 
 So far: the window with its columns, the machines with how they are doing, their files as a
-tree where they are made, renamed and deleted, and opening, editing and saving them in tabs
-and splits. Next: terminals. What texts are edited with is in [docs/editor.md](docs/editor.md).
+tree where they are made, renamed and deleted, opening, editing and saving them in tabs and
+splits, and terminals in the same tabs. Next: projects. What texts are edited with is in [docs/editor.md](docs/editor.md).
 
 ## The window
 
@@ -13,9 +13,9 @@ and splits. Next: terminals. What texts are edited with is in [docs/editor.md](d
 |---|---|
 | Servers | Those that are connected first. Figures turn yellow at 70% and orange at 90%, the temperature within 5° of the limit of its sensor |
 | Files | The tree of the chosen server. The field above it takes any path. What can be done with a file or folder is in the menu of the right button, and beside the lines the one for the folder at the top |
-| The middle | The open files, in tabs. A tab can be dragged to another place among the tabs, or to a side of a part to split it. It stays when another server is chosen |
-| Tools | Empty |
-| The line at the bottom | The connection, the server, the path of the file, and how many files have changes that aren't saved |
+| The middle | The open files and terminals, in tabs. A tab can be dragged to another place among the tabs, or to a side of a part to split it. It stays when another server is chosen |
+| Tools | The terminals that are open, and a button for another one |
+| The line at the bottom | The connection, the server, the path of the file or whose terminal it is, how many files have changes that aren't saved, and a button for a new terminal |
 | Home, at the end of it | Back to Sunday's Home. Rebase stays as it is |
 
 Every column can be folded, and the edges between columns and between parts of the middle
@@ -32,8 +32,45 @@ something else; Esc doesn't. If it can't be had, the line below says why, and an
 typed. Open files go along when they or their folder are renamed, and close when they are
 deleted. Deleting asks first, and so does anything in a folder that the system needs.
 
+### Terminals
+
+A terminal is one of the machine itself: its own `login` asks for the password. Rebase asks
+for the account, once for each machine, and takes the one that Sunday's Home used there, if
+there is one. "New Terminal As…", in the menu of the right button, asks again.
+
+| | |
+|---|---|
+| Closing a tab | ends its terminal, and what runs in it. Nothing asks first |
+| Typing `exit` | closes the tab |
+| Closing Rebase | leaves the terminals running. Rebase goes back to them when it starts |
+| The network, the server or the agent is gone for a while | the line above says so. What runs in the terminal goes on, and what is typed meanwhile isn't sent |
+| The terminal has ended otherwise, for example because the machine was restarted | the tab stays and says so. Enter starts another |
+
+A new terminal goes beside the other ones. If there are none, it goes in a new part below the
+files. Home's own Terminal doesn't take over those that Rebase has open.
+
+"Open in Terminal", in the menu of a folder, types `cd` there. It waits until a shell is seen
+to be ready for a command, because before that it would be typed as the password. The line
+above says so, and has a button for shells that don't tell (Rebase goes by bracketed paste).
+It is greyed out for folders with control characters in their name.
+
+Nearly all keys are for the program in the terminal. These are for the window:
+
+| Key in a terminal | |
+|---|---|
+| Ctrl+Tab, Shift+F6 | the next tab; out of the terminal |
+| Ctrl+Shift+C, Ctrl+Shift+V | copy and paste |
+| Ctrl+Shift+F | find in what was printed. The newest match comes first; Enter and ↑ go back, ↓ forward, Esc closes it |
+| Ctrl+Shift+K | clear |
+| Ctrl+Shift+W | close the tab |
+| Ctrl+Shift+\ | put the tab in a new part below |
+| Shift+Page Up, Shift+Page Down | scroll |
+
+### Keys
+
 | Key | |
 |---|---|
+| Ctrl+` | a new terminal on the chosen server |
 | Tab, Shift+Tab | the next or previous part of the window |
 | Enter, Space | press a button, choose a machine, open or close a folder |
 | ↑ ↓ Home End | move in a list |
@@ -64,12 +101,14 @@ by name and this one brings along.
 | `machines.rs` | the machines and their figures |
 | `files.rs`, `paths.rs` | the tree, and paths on machines that can be Windows ones |
 | `layout.rs` | the columns, and what is remembered between starts |
-| `middle.rs` | the open files: what is done with tabs, and what that needs from the window |
+| `middle.rs` | what is open: what is done with tabs, and what that needs from the window |
 | `panes.rs` | how the middle is divided, and which tabs are in which part |
 | `tabs.rs` | one open file: reading and saving it, and what is special about it |
+| `terminals.rs` | one terminal: what it is doing, and when it can be told to go to a folder. The terminal itself is the kit's |
 | `front.rs` | menus and questions, in front of the window |
 | `input.rs` | keys and clicks |
 | `around.rs` | a widget for what iced's own don't tell |
+| `apart.rs` | a widget that keeps what one tab remembers away from the next |
 | `document.rs`, `document/` | a file being edited, of any size: what is loaded, what was changed, undo, and what is saved |
 | `bar.rs` | the scrollbar of a whole file, of which the editor has a part |
 | `look.rs` | colours, letters, icons, and the buttons and fields made of them |
@@ -84,7 +123,7 @@ Rebase says when there are more.
 ## Building
 
 It is built with `sunday-kit`, the library that Sunday's programs share: the connection to
-the server, the sign-in and the keyboard's ring. That isn't published. `Cargo.toml` expects Sunday
+the server, the sign-in, terminals and the keyboard's ring. That isn't published. `Cargo.toml` expects Sunday
 in `../../buildroot/sunday`, seen from this folder, and our copy of the editor, on its branch
 `trial`, in `../../iced-code-editor`.
 

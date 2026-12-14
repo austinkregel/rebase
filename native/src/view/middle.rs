@@ -1,20 +1,22 @@
-//! The middle: the open files in tabs, in parts beside and below each other.
+//! The middle: the open files and terminals in tabs, in parts beside and below each other.
 
 use iced::widget::pane_grid::{self, PaneGrid};
 use iced::widget::text::Wrapping;
-use iced::widget::{Column, Row, center, column, container, hover, keyed, mouse_area, opaque, pin, responsive, row, space, stack};
+use iced::widget::{Column, Row, center, column, container, hover, mouse_area, opaque, pin, responsive, row, space, stack};
 use iced::{Alignment, Color, Element, Length, Padding, Size, mouse};
 
 use crate::app::{App, Control, Message};
+use crate::apart::Apart;
 use crate::around::Around;
 use crate::bar::Bar;
 use crate::connection::State;
 use crate::document::Position;
 use crate::files::{Entry, Kind, Tree};
 use crate::look::{self, ACCENT, BG, BODY, FG, LINE, MUTED, NAME, RED, SMALL, SUBTLE, SURFACE, Tool, YELLOW, dot, filled, icon};
-use crate::middle::{AFTER, BEFORE, BETWEEN, CROSS, Message as Change};
+use crate::middle::{AFTER, BEFORE, BETWEEN, CROSS, Content, Message as Change};
 use crate::panes::{GAP, Group, LEAST, MORE, Pane, STRIP, TabId};
 use crate::tabs::{self, Tab};
+use super::terminal;
 use crate::{input, middle};
 
 const WIDEST: f32 = 420.0;
@@ -87,8 +89,7 @@ fn parts(app: &App, size: Size) -> Element<'_, Message> {
 fn part<'a>(app: &'a App, pane: Pane, group: &'a Group, width: f32) -> Element<'a, Message> {
     let strip = container(strip(app, pane, group, width)).width(Length::Fill).height(STRIP).style(filled(SURFACE));
     let Some(id) = group.shown() else { return strip.into() };
-    let tab = app.middle.tab(id);
-    let notice = match tab.notice(app.answers(&tab.machine)) {
+    let notice = match app.notice(id) {
         Some(notice) => {
             let is_focused = app.middle.panes.active() == pane && app.is_focused(Control::Act);
             let act = notice.act.map(|act| look::push(act.label(), is_focused, Message::Middle(Change::Act(id, act))));
@@ -96,9 +97,13 @@ fn part<'a>(app: &'a App, pane: Pane, group: &'a Group, width: f32) -> Element<'
         }
         None => space().into(),
     };
+    let (tools, body) = match app.middle.content(id) {
+        Content::File(tab) => (space().into(), body(app, id, tab)),
+        Content::Terminal(it) => (terminal::tools(app, id, it), terminal::screen(app, id, it)),
+    };
     // What a text remembers of the pointer belongs to that text only.
-    let body = keyed::Column::with_children([(id, body(app, id, tab))]).width(Length::Fill).height(Length::Fill);
-    container(column![strip, notice, body]).style(filled(BG)).into()
+    let body = Apart::new(id, body);
+    container(column![strip, tools, notice, body]).style(filled(BG)).into()
 }
 
 fn strip<'a>(app: &'a App, pane: Pane, group: &'a Group, room: f32) -> Element<'a, Message> {
@@ -119,7 +124,7 @@ fn strip<'a>(app: &'a App, pane: Pane, group: &'a Group, room: f32) -> Element<'
 }
 
 fn one<'a>(app: &'a App, pane: Pane, id: TabId, is_shown: bool, width: f32) -> Element<'a, Message> {
-    let tab = app.middle.tab(id);
+    let content = app.middle.content(id);
     let color = match (is_shown, app.middle.panes.active() == pane) {
         (true, true) => FG,
         (true, false) => MUTED,
@@ -127,16 +132,24 @@ fn one<'a>(app: &'a App, pane: Pane, id: TabId, is_shown: bool, width: f32) -> E
     };
     let back = if is_shown { BG } else { SURFACE };
     let pad = Padding { left: BEFORE, right: AFTER, ..Padding::ZERO };
-    let mark: Element<'_, Message> = if tab.is_modified() { dot(6.0, YELLOW) } else { space().into() };
-    let name = look::fitted(tab.name(), BODY, width - BEFORE - BETWEEN - CROSS - AFTER);
+    let mark = match content {
+        Content::File(tab) => tab.is_modified().then_some(YELLOW),
+        // Only what isn't as it should be.
+        Content::Terminal(it) => Some(terminal::color(it)).filter(|color| *color != look::GREEN),
+    };
+    let mark: Element<'_, Message> = mark.map_or_else(|| space().into(), |color| dot(6.0, color));
+    let name = look::fitted(&app.middle.name(id), BODY, width - BEFORE - BETWEEN - CROSS - AFTER);
     let content = row![look::short_wide(name, BODY, color), container(mark).center_x(CROSS)].spacing(BETWEEN).align_y(Alignment::Center);
     let content = container(content).padding(pad).width(width).center_y(STRIP).style(filled(back));
     let close = look::plain_tool(icon::CLOSE, Tool::Bare, SUBTLE, false, Some(Message::Middle(Change::Close(id))));
     // Over the dot.
     let close = container(container(close).style(filled(back))).padding(pad).align_right(width).center_y(STRIP);
-    let place = match app.machines.get(&tab.machine) {
-        Some(machine) => format!("{} on {}", tab.path, machine.name()),
-        None => tab.path.clone(),
+    let place = match app.middle.content(id) {
+        Content::File(tab) => match app.machines.get(&tab.machine) {
+            Some(machine) => format!("{} on {}", tab.path, machine.name()),
+            None => tab.path.clone(),
+        },
+        Content::Terminal(it) => terminal::place(app, it),
     };
     Around::new(look::hint(hover(content, close), place))
         .on_press(move |button, at| match button {
@@ -153,15 +166,7 @@ fn body<'a>(app: &'a App, id: TabId, tab: &'a Tab) -> Element<'a, Message> {
         tabs::State::Open(document) => document,
         // The line above says why.
         tabs::State::Failed(_) => return space().width(Length::Fill).height(Length::Fill).into(),
-        tabs::State::Closed => {
-            let says = match (&app.state, app.machines.get(&tab.machine)) {
-                _ if app.answers(&tab.machine) => "reading…".to_owned(),
-                (State::Connected, Some(machine)) => format!("{} is offline", machine.name()),
-                (State::Connected, None) if app.machines.are_known() => "This server is gone from your account.".to_owned(),
-                _ => "waiting for the connection…".to_owned(),
-            };
-            return center(look::words(says, SMALL, SUBTLE)).into();
-        }
+        tabs::State::Closed => return center(look::words(waiting(app, &tab.machine, "reading…"), SMALL, SUBTLE)).into(),
     };
     let text = document.editor.view().map(move |message| Message::Middle(Change::Editor(id, message)));
     let text = Around::new(text).without(input::is_shortcut);
@@ -176,6 +181,16 @@ fn body<'a>(app: &'a App, id: TabId, tab: &'a Tab) -> Element<'a, Message> {
         space().into()
     };
     stack![text, container(bar).align_right(Length::Fill)].into()
+}
+
+/// What a tab waits for that has nothing to show. `does` is what its machine does if it is there.
+pub fn waiting(app: &App, machine: &str, does: &str) -> String {
+    match (&app.state, app.machines.get(machine)) {
+        _ if app.answers(machine) => does.to_owned(),
+        (State::Connected, Some(machine)) => format!("{} is offline", machine.name()),
+        (State::Connected, None) if app.machines.are_known() => "This server is gone from your account.".to_owned(),
+        _ => "waiting for the connection…".to_owned(),
+    }
 }
 
 fn about(path: &str, entry: &Entry) -> String {

@@ -1,4 +1,5 @@
-//! What is in a tab: a file on a machine, from the moment somebody wants it.
+//! What is in most tabs: a file on a machine, from the moment somebody wants it. The others
+//! have terminals (`terminals.rs`).
 
 use iced_code_editor::Message as EditorMessage;
 
@@ -37,7 +38,7 @@ enum Reading {
     Part(Request),
 }
 
-/// What can be done about a file from the line above its text.
+/// What can be done about a file or a terminal, from the line above it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Act {
     LoadWhole,
@@ -47,6 +48,11 @@ pub enum Act {
     Save,
     /// Also though the place is protected.
     SaveAnyway,
+    /// Sends a terminal to the folder that it was opened for.
+    Go,
+    /// Goes back to a terminal, or starts another in its place.
+    GoBack,
+    StartAgain,
 }
 
 impl Act {
@@ -57,11 +63,14 @@ impl Act {
             Act::TryAgain | Act::Save => "Try again",
             Act::DropChanges => "Drop them and read the file again",
             Act::SaveAnyway => "Save anyway",
+            Act::Go => "Go now",
+            Act::GoBack => "Go back to it",
+            Act::StartAgain => "Start another",
         }
     }
 }
 
-/// What is special about a file now, and what can be done about it.
+/// What is special about a file or a terminal now, and what can be done about it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Notice {
     pub says: String,
@@ -212,6 +221,7 @@ impl Tab {
                 document.stop();
                 self.dragged = None;
             }
+            (Act::Go | Act::GoBack | Act::StartAgain, _) => unreachable!("a file doesn't offer that"),
             (_, State::Closed | State::Failed(_)) => {}
         }
         None

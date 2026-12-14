@@ -251,6 +251,12 @@ impl Panes {
         }
     }
 
+    /// Adds a tab in a new part below the active one, and shows it there.
+    pub fn add_below(&mut self, tab: TabId) {
+        let new = Group { tabs: vec![tab], shown: 0 };
+        (self.active, _) = self.grid.split(Axis::Horizontal, self.active, new).expect("the part is there");
+    }
+
     /// Whether a part has another tab that stays when one goes beside it.
     pub fn can_split(&self, tab: TabId) -> bool {
         self.pane_of(tab).is_some_and(|pane| self.group(pane).tabs.len() > 1)

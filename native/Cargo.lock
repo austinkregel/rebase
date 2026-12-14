@@ -3191,6 +3191,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sunday-kit",
+ "ttf-parser",
  "tungstenite",
  "uuid",
 ]

@@ -4,11 +4,14 @@
 
 use std::sync::Once;
 
+use iced::font::Weight;
 use iced::border::Radius;
 use iced::widget::text::{IntoFragment, LineHeight, Wrapping};
 use iced::widget::{Row, Text, button, container, row, scrollable, space, svg, text, text_input, tooltip};
 use iced::{Alignment, Border, Color, Element, Font, Length, Padding, Shadow, Theme, Vector, color, theme};
 use iced_code_editor::{CodeEditor, IndentStyle, Style, from_iced_theme, register_syntax_theme};
+use sunday_kit::style::{FALLBACK, face};
+use sunday_kit::terminal::{Look, Typeface};
 use sunday_kit::widgets::ring;
 
 /// The colours of the theme "Midnight" (`src/services/appearance.ts`).
@@ -35,6 +38,30 @@ pub const FONTS: [&[u8]; 3] = [
     include_bytes!("../fonts/JetBrainsMono-Italic.ttf"),
     include_bytes!("../fonts/JetBrainsMono-SemiBold.ttf"),
 ];
+
+/// What a terminal is drawn with: the app's palette for it (`src/components/Terminal.vue`).
+pub fn terminal() -> Look {
+    let [regular, ..] = FONTS;
+    Look {
+        typeface: Typeface::new(MONO, ttf_parser::Face::parse(regular, 0).expect("the embedded fonts are whole")),
+        bold: Weight::Semibold,
+        fallback: Some(Typeface::new(FALLBACK, face(FALLBACK))),
+        size: CODE_SIZE,
+        // What the font itself asks for.
+        line_height: 17.0,
+        margin: 8.0,
+        foreground: FG,
+        background: BG,
+        cursor: ACCENT,
+        selection: Color { a: 0.2, ..ACCENT },
+        found: Color { a: 0.33, ..color!(0xe0af68) },
+        found_here: Color { a: 0.33, ..color!(0x7aa2f7) },
+        ansi: [
+            HOVER, RED, GREEN, YELLOW, ACCENT, color!(0xbb9af7), color!(0x7dcfff), FG,
+            SUBTLE, color!(0xff899d), color!(0xb9f27c), color!(0xff9e64), color!(0xa9c1ff), color!(0xd4b8ff), color!(0xa4daff), Color::WHITE,
+        ],
+    }
+}
 
 /// A step of the type scale.
 #[derive(Debug, Clone, Copy)]
@@ -63,6 +90,7 @@ pub mod icon {
         ($($name:ident = $file:literal)*) => { $(pub const $name: &[u8] = include_bytes!(concat!("../icons/", $file, ".svg"));)* };
     }
     icons! {
+        ADD = "plus" BOTTOM = "chevron-double-down" CLEAR = "trash" PREVIOUS = "chevron-up" NEW_TERMINAL = "terminal"
         NEW_FILE = "document-plus" NEW_FOLDER = "folder-plus"
         AGAIN = "arrow-path" UP = "arrow-up" CHARGING = "bolt" OPEN = "chevron-down" CLOSED = "chevron-right" CLOSE = "close"
         FILE = "document" FILES = "files" FOLD_LEFT = "fold-left" FOLD_RIGHT = "fold-right" FOLDER = "folder"
@@ -76,8 +104,14 @@ pub fn theme() -> Theme {
     Theme::custom("Midnight", palette)
 }
 
+/// Rebase's own, and Sunday's for what those have no shape for.
+fn fonts() -> impl Iterator<Item = &'static [u8]> {
+    let others = sunday_kit::style::FONTS.into_iter().filter(|(family, ..)| *family == FALLBACK);
+    FONTS.into_iter().chain(others.map(|(_, _, bytes)| bytes))
+}
+
 pub fn settings() -> iced::Settings {
-    iced::Settings { fonts: FONTS.iter().map(|it| (*it).into()).collect(), default_font: FONT, ..iced::Settings::default() }
+    iced::Settings { fonts: fonts().map(Into::into).collect(), default_font: FONT, ..iced::Settings::default() }
 }
 
 /// iced loads a program's fonts with its first window. An editor measures its font when it is
@@ -86,7 +120,7 @@ pub fn load_fonts() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
         let mut system = iced::advanced::graphics::text::font_system().write().expect("the font system");
-        for font in FONTS {
+        for font in fonts() {
             system.load_font(font.into());
         }
     });
@@ -291,6 +325,7 @@ pub fn section<'a, M: 'a>(name: &str, drawing: Option<&'static [u8]>, tools: Vec
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tone {
+    Plain,
     Warning,
     Danger,
 }
@@ -298,6 +333,7 @@ pub enum Tone {
 /// A word or a number in a small box.
 pub fn badge<'a, M: 'a>(says: impl IntoFragment<'a>, tone: Tone) -> Element<'a, M> {
     let (color, back) = match tone {
+        Tone::Plain => (MUTED, LINE),
         Tone::Warning => (YELLOW, Color { a: 0.2, ..YELLOW }),
         Tone::Danger => (RED, Color { a: 0.2, ..RED }),
     };
@@ -367,6 +403,16 @@ pub fn push<'a, M: Clone + 'a>(label: &'a str, focused: bool, message: M) -> Ele
         ..button::Style::default()
     });
     ring(control, ROUND.into(), false, focused.then_some(ACCENT))
+}
+
+/// A button with a word that is on or off.
+pub fn toggle<'a, M: Clone + 'a>(label: &'a str, does: &'a str, is_on: bool, message: M) -> Element<'a, M> {
+    let control = button(words(label, MICRO, if is_on { ACCENT } else { SUBTLE })).padding([2, 6]).on_press(message).style(move |_, _| button::Style {
+        background: is_on.then_some(Color { a: 0.1, ..ACCENT }.into()),
+        border: Border { radius: ROUND.into(), ..Border::default() },
+        ..button::Style::default()
+    });
+    hint(control, does)
 }
 
 #[cfg(test)]

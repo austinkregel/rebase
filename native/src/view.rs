@@ -5,6 +5,7 @@ mod front;
 mod machines;
 mod middle;
 mod status;
+mod terminal;
 mod tools;
 
 use iced::widget::{column, container, mouse_area, opaque, responsive, row, space, stack};

@@ -1,4 +1,5 @@
-//! The middle of the window: the open files, where each of them is, and what happens to them.
+//! The middle of the window: the open files and terminals, where each of them is, and what
+//! happens to them.
 //! `view/middle.rs` draws it. What it needs from the rest of the window it puts in `Out`s.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -6,9 +7,11 @@ use std::time::Duration;
 
 use iced::futures::channel::oneshot;
 use iced::widget::pane_grid::{Direction, ResizeEvent};
-use iced::{Point, Rectangle, Size, Task};
+use iced::{Point, Rectangle, Size, Task, clipboard};
+use iced::advanced::clipboard::Kind as Clipboard;
 use iced_code_editor::Message as EditorMessage;
 use serde::{Deserialize, Serialize};
+use sunday_kit::terminal::{self, Happening, Wish};
 
 use crate::bar::Moved;
 use crate::connection::{Answer, Command};
@@ -16,10 +19,13 @@ use crate::front::{Action, Item, Kind, Menu, Question};
 use crate::look;
 use crate::panes::{Pane, Panes, Place, Saved, TabId};
 use crate::paths;
-use crate::tabs::{Act, Tab, is_click};
+use crate::tabs::{Act, Notice, Tab, is_click};
+use crate::terminals::{Start, Terminal, Wants};
 
 /// After this long without moving the scrollbar, the text there is read.
 const PAUSE: Duration = Duration::from_millis(150);
+/// How long a terminal lights up for the bell.
+const FLASH: Duration = Duration::from_millis(120);
 /// How far the pointer moves with a tab before that means to take it somewhere.
 const STILL: f32 = 5.0;
 
@@ -49,6 +55,26 @@ pub enum Message {
     BarRested(TabId, usize),
     Act(TabId, Act),
     Resized(ResizeEvent),
+    /// Something happened in a terminal, in this start of it.
+    Happened(TabId, u64, Happening),
+    /// The person typed into it, or a program there asked for what the mouse does.
+    Typed(TabId, String),
+    Sized(TabId, terminal::Size),
+    /// It was scrolled, so other buttons make sense.
+    Scrolled,
+    ToBottom(TabId),
+    FlashOver(TabId),
+    Clear(TabId),
+    /// What can be done with it, at this place.
+    TerminalMenu(TabId, Point),
+    Pasted(TabId, Option<String>),
+    /// The field to look for something in it, or nothing more.
+    Find(TabId),
+    Finding(String),
+    FindNext { back: bool },
+    /// Whether capitals matter.
+    FindExactly(bool),
+    FindNoMore,
 }
 
 /// What the rest of the window has to do.
@@ -59,15 +85,37 @@ pub enum Out {
     Focus,
     Menu(Menu),
     Question(Question),
+    /// A terminal is to be started, and what happens in it told.
+    Start(TabId, Start),
+    /// One that was never started here is to be ended on its machine.
+    End(Start),
+    /// The keyboard is for the field to look for something in a terminal.
+    Find,
+    Problem(String),
     /// What is remembered between starts is different.
     Changed,
 }
 
-/// What an open file is remembered by.
+/// What a tab is remembered by.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct File {
-    pub machine: String,
-    pub path: String,
+#[serde(untagged)]
+pub enum Kept {
+    File { machine: String, path: String },
+    Terminal { machine: String, user: String, session: String, number: usize, folder: Option<String> },
+}
+
+/// What is in a tab.
+pub enum Content<'a> {
+    File(&'a Tab),
+    Terminal(&'a Terminal),
+}
+
+/// What somebody looks for in a terminal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Finding {
+    pub tab: TabId,
+    pub words: String,
+    pub is_exact: bool,
 }
 
 #[derive(Debug)]
@@ -83,12 +131,14 @@ struct Held {
 pub struct Middle {
     pub panes: Panes,
     tabs: BTreeMap<TabId, Tab>,
+    terminals: BTreeMap<TabId, Terminal>,
+    pub finding: Option<Finding>,
     /// Counts the tabs, and what machines were asked.
     last: u64,
     asked: u64,
     held: Option<Held>,
     is_resized: bool,
-    /// The text that has the keyboard.
+    /// The text or terminal that has the keyboard.
     typing: Option<TabId>,
     /// Where the texts were drawn last.
     places: Vec<(Pane, TabId)>,
@@ -96,15 +146,40 @@ pub struct Middle {
 }
 
 impl Middle {
-    /// What was open last time. The files are read once they show.
-    pub fn load(saved: Saved<File>) -> Middle {
+    /// What was open last time. The files are read once they show, and the terminals gone back to.
+    pub fn load(saved: Saved<Kept>) -> Middle {
         let mut middle = Middle::default();
-        middle.panes = Panes::load(saved, &mut |file| middle_tab(&mut middle.last, &mut middle.tabs, file));
+        middle.panes = Panes::load(saved, &mut |kept| {
+            middle.last += 1;
+            let id = TabId(middle.last);
+            match kept {
+                Kept::File { machine, path } => drop(middle.tabs.insert(id, Tab::new(machine, path))),
+                Kept::Terminal { machine, user, session, number, folder } => {
+                    middle.terminals.insert(id, Terminal::again(machine, user, folder, number, session));
+                }
+            }
+            id
+        });
         middle
     }
 
-    pub fn save(&self) -> Saved<File> {
-        self.panes.save(&|id| self.tabs.get(&id).map(|tab| File { machine: tab.machine.clone(), path: tab.path.clone() }))
+    pub fn save(&self) -> Saved<Kept> {
+        self.panes.save(&|id| match self.content(id) {
+            Content::File(tab) => Some(Kept::File { machine: tab.machine.clone(), path: tab.path.clone() }),
+            Content::Terminal(it) => Some(Kept::Terminal {
+                machine: it.machine.clone(),
+                user: it.user.clone(),
+                // Before it has one, or when it is gone, there is nothing to go back to.
+                session: it.session()?.to_owned(),
+                number: it.number,
+                folder: it.folder.clone(),
+            }),
+        })
+    }
+
+    /// The terminals that the next start goes back to.
+    pub fn sessions(&self) -> BTreeSet<String> {
+        self.terminals.values().filter_map(|it| it.session().map(str::to_owned)).collect()
     }
 
     /// What there is to do for the rest of the window now.
@@ -112,16 +187,57 @@ impl Middle {
         std::mem::take(&mut self.out)
     }
 
-    pub fn tab(&self, id: TabId) -> &Tab {
-        self.tabs.get(&id).expect("a tab is in the panes as long as it is open")
+    pub fn content(&self, id: TabId) -> Content<'_> {
+        match self.tabs.get(&id) {
+            Some(tab) => Content::File(tab),
+            None => Content::Terminal(self.terminals.get(&id).expect("a tab is in the panes as long as it is open")),
+        }
     }
 
-    /// The tab that the keyboard is for.
+    /// The file that the keyboard is for.
     pub fn shown(&self) -> Option<(TabId, &Tab)> {
-        self.panes.shown().map(|id| (id, self.tab(id)))
+        self.panes.shown().and_then(|id| Some((id, self.tabs.get(&id)?)))
     }
 
-    /// Whether a text takes the keys.
+    /// The terminal that the keyboard is for.
+    pub fn shown_terminal(&self) -> Option<(TabId, &Terminal)> {
+        self.panes.shown().and_then(|id| Some((id, self.terminals.get(&id)?)))
+    }
+
+    /// All terminals, in the order they were opened in.
+    pub fn terminals(&self) -> impl Iterator<Item = (TabId, &Terminal)> {
+        self.terminals.iter().map(|(id, it)| (*id, it))
+    }
+
+    pub fn name(&self, id: TabId) -> String {
+        match self.content(id) {
+            Content::File(tab) => tab.name().to_owned(),
+            Content::Terminal(it) => it.name(),
+        }
+    }
+
+    pub fn machine(&self, id: TabId) -> &str {
+        match self.content(id) {
+            Content::File(tab) => &tab.machine,
+            Content::Terminal(it) => &it.machine,
+        }
+    }
+
+    /// What is special about what is in a tab. `is_there` is whether its machine answers, and
+    /// `name` what people call it.
+    pub fn notice(&self, id: TabId, is_there: bool, name: &str) -> Option<Notice> {
+        match self.content(id) {
+            Content::File(tab) => tab.notice(is_there),
+            Content::Terminal(it) => it.notice(name),
+        }
+    }
+
+    /// Whether this one has the keyboard.
+    pub fn has_keyboard(&self, id: TabId) -> bool {
+        self.typing == Some(id)
+    }
+
+    /// Whether a text or a terminal takes the keys.
     pub fn is_typing(&self) -> bool {
         self.typing.is_some()
     }
@@ -142,13 +258,49 @@ impl Middle {
         match known {
             Some(id) => self.panes.show(id),
             None => {
-                let file = File { machine: machine.into(), path: path.into() };
-                let id = middle_tab(&mut self.last, &mut self.tabs, file);
+                let id = self.next();
+                self.tabs.insert(id, Tab::new(machine.into(), path.into()));
+                // Files and terminals go beside their own kind.
+                if let Some(pane) = self.pane_for(|id| self.tabs.contains_key(&id)) {
+                    self.panes.activate(pane);
+                }
                 self.panes.add(id);
             }
         }
         self.out.push(Out::Changed);
         self.focus();
+    }
+
+    fn next(&mut self) -> TabId {
+        self.last += 1;
+        TabId(self.last)
+    }
+
+    /// The active part if it has a tab like this, or else the first part that does.
+    fn pane_for(&self, is_it: impl Fn(TabId) -> bool) -> Option<Pane> {
+        let has = |pane: &Pane| self.panes.group(*pane).tabs.iter().any(|id| is_it(*id));
+        std::iter::once(self.panes.active()).chain(self.panes.in_order()).find(has)
+    }
+
+    /// Opens a new terminal: beside the others, or else below the files.
+    pub fn open_terminal(&mut self, machine: String, user: String, folder: Option<String>) {
+        let number = 1 + self.terminals.values().map(|it| it.number).max().unwrap_or_default();
+        let id = self.next();
+        match self.pane_for(|id| self.terminals.contains_key(&id)) {
+            Some(pane) => {
+                self.panes.activate(pane);
+                self.panes.add(id);
+            }
+            None if self.panes.is_empty() => self.panes.add(id),
+            None => self.panes.add_below(id),
+        }
+        self.terminals.insert(id, Terminal::new(machine, user, folder, number));
+        self.focus();
+    }
+
+    /// A terminal was started. What happens in it comes as `Message::Happened`.
+    pub fn started(&mut self, id: TabId, following: terminal::Terminal) {
+        self.terminals.get_mut(&id).expect("it was asked for just now").started(following);
     }
 
     /// The tabs of a file, or of all files in a folder.
@@ -196,6 +348,9 @@ impl Middle {
         let visible: Vec<TabId> = self.panes.visible().into_iter().map(|(_, id)| id).collect();
         for (id, tab) in self.tabs.iter_mut().filter(|(_, tab)| there.contains(&tab.machine)) {
             self.out.extend(tab.wanted(visible.contains(id), &mut self.asked).map(Out::Ask));
+        }
+        for (id, it) in self.terminals.iter_mut().filter(|(_, it)| there.contains(&it.machine)) {
+            self.out.extend(it.wanted(visible.contains(id)).map(|start| Out::Start(*id, start)));
         }
     }
 
@@ -266,12 +421,16 @@ impl Middle {
                 self.out.push(Out::Menu(menu));
             }
             Message::All(pane, at) => {
-                let items = self.panes.group(pane).tabs.iter().map(|id| Item::new(self.tab(*id).name(), Action::Show(*id)));
+                let items = self.panes.group(pane).tabs.iter().map(|id| Item::new(self.name(*id), Action::Show(*id)));
                 let menu = Menu::new(at, items.collect());
                 self.out.push(Out::Menu(menu));
             }
             Message::Close(id) => self.close(vec![id]),
             Message::Bar(id, moved) => {
+                if let (Some(screen), Moved::To(at)) = (self.terminals.get(&id).and_then(Terminal::screen), &moved) {
+                    let scrolled = screen.scrolled();
+                    screen.scroll_to(((1.0 - at) * (scrolled.above + scrolled.below) as f64).round() as usize);
+                }
                 let Some(tab) = self.tabs.get_mut(&id) else { return Task::none() };
                 match moved {
                     Moved::Released => tab.let_go(),
@@ -287,6 +446,12 @@ impl Middle {
                 }
             }
             Message::Act(id, act) => {
+                if let Some(it) = self.terminals.get_mut(&id) {
+                    match act {
+                        Act::Go => it.go(),
+                        _ => it.start_again(),
+                    }
+                }
                 if let Some(tab) = self.tabs.get_mut(&id) {
                     self.out.extend(tab.act(act, &mut self.asked).map(Out::Ask));
                 }
@@ -296,13 +461,132 @@ impl Middle {
                 self.panes.resize(split, ratio);
                 self.is_resized = true;
             }
+            Message::Happened(id, start, happening) => {
+                // It can be said of one that was closed, or started again.
+                let Some(it) = self.terminals.get_mut(&id).filter(|it| it.is_start(start)) else { return Task::none() };
+                match it.happened(happening) {
+                    Wants::Nothing => {}
+                    Wants::Flash => return Task::perform(pause(FLASH), move |()| Message::FlashOver(id)),
+                    Wants::Copy(Clipboard::Standard, text) => return clipboard::write(text),
+                    Wants::Copy(Clipboard::Primary, text) => return clipboard::write_primary(text),
+                    Wants::Remember => self.out.push(Out::Changed),
+                    Wants::Close => self.drop_tabs(&[id]),
+                }
+            }
+            Message::FlashOver(id) => {
+                if let Some(it) = self.terminals.get_mut(&id) {
+                    it.flash = false;
+                }
+            }
+            Message::Typed(id, text) => {
+                if let Some(it) = self.terminals.get_mut(&id) {
+                    it.typed(text);
+                }
+            }
+            Message::Sized(id, terminal::Size { cols, rows }) => {
+                if let Some(it) = self.terminals.get(&id) {
+                    it.wish(Wish::Size { cols, rows });
+                }
+            }
+            Message::Scrolled => {}
+            Message::ToBottom(id) => {
+                if let Some(screen) = self.terminals.get(&id).and_then(Terminal::screen) {
+                    screen.scroll_to(0);
+                }
+                self.show(id);
+            }
+            Message::Clear(id) => {
+                if let Some(it) = self.terminals.get(&id) {
+                    it.clear();
+                }
+                self.show(id);
+            }
+            Message::TerminalMenu(id, at) => {
+                if let Some(menu) = self.terminals.get(&id).and_then(|it| terminal_menu(id, it, at)) {
+                    self.out.push(Out::Menu(menu));
+                }
+            }
+            Message::Pasted(id, text) => {
+                if let (Some(it), Some(text)) = (self.terminals.get(&id), text)
+                    && let Some(screen) = it.screen()
+                {
+                    it.wish(Wish::Type(screen.pasted(&text)));
+                }
+            }
+            Message::Find(id) => self.find(id),
+            Message::Finding(words) => {
+                if let Some(finding) = &mut self.finding {
+                    finding.words = words;
+                    self.look();
+                }
+            }
+            Message::FindExactly(is_exact) => {
+                if let Some(finding) = &mut self.finding {
+                    finding.is_exact = is_exact;
+                    self.look();
+                }
+                self.out.push(Out::Find);
+            }
+            Message::FindNext { back } => {
+                if let Some(screen) = self.finding.as_ref().and_then(|it| self.terminals.get(&it.tab)).and_then(Terminal::screen) {
+                    screen.find_next(back);
+                }
+                self.out.push(Out::Find);
+            }
+            Message::FindNoMore => self.find_no_more(),
         }
         Task::none()
     }
 
+    /// Opens the field to look for something in a terminal. There is one for all of them.
+    pub fn find(&mut self, id: TabId) {
+        if !self.terminals.contains_key(&id) {
+            return;
+        }
+        let before = self.finding.take();
+        if before.as_ref().is_none_or(|it| it.tab != id) {
+            self.forget_found(before.as_ref());
+        }
+        let (words, is_exact) = before.map(|it| (it.words, it.is_exact)).unwrap_or_default();
+        self.finding = Some(Finding { tab: id, words, is_exact });
+        self.panes.show(id);
+        self.look();
+        self.out.push(Out::Find);
+    }
+
+    fn look(&self) {
+        if let Some(Finding { tab, words, is_exact }) = &self.finding
+            && let Some(screen) = self.terminals.get(tab).and_then(Terminal::screen)
+        {
+            screen.find(words, *is_exact);
+        }
+    }
+
+    fn forget_found(&self, finding: Option<&Finding>) {
+        if let Some(screen) = finding.and_then(|it| self.terminals.get(&it.tab)).and_then(Terminal::screen) {
+            screen.find("", false);
+        }
+    }
+
+    pub fn find_no_more(&mut self) {
+        let finding = self.finding.take();
+        self.forget_found(finding.as_ref());
+        if let Some(finding) = finding.filter(|it| self.terminals.contains_key(&it.tab)) {
+            self.show(finding.tab);
+        }
+    }
+
     /// Does what was chosen in a menu or a question, if that is the middle's.
-    pub fn act(&mut self, action: Action) {
+    pub fn act(&mut self, action: Action) -> Task<Message> {
         match action {
+            Action::Paste(id) => return clipboard::read().map(move |text| Message::Pasted(id, text)),
+            Action::SelectAll(id) => {
+                if let Some(screen) = self.terminals.get(&id).and_then(Terminal::screen) {
+                    screen.select_all();
+                }
+            }
+            Action::Clear(id) => return self.update(Message::Clear(id)),
+            Action::Find(id) => self.find(id),
             Action::Show(id) => self.show(id),
             Action::Close(ids) => self.close(ids),
             Action::Drop(ids) => self.drop_tabs(&ids),
@@ -314,8 +598,9 @@ impl Middle {
                 }
             }
             Action::Split(id, side) => self.split(id, side),
-            Action::Nothing | Action::Copy(_) | Action::Open(_) | Action::Name(_) | Action::Delete(_) | Action::Change { .. } => {}
+            Action::Nothing | Action::Copy(_) | Action::Open(_) | Action::Name(_) | Action::Delete(_) | Action::Change { .. } | Action::Terminal { .. } => {}
         }
+        Task::none()
     }
 
     fn show(&mut self, id: TabId) {
@@ -355,14 +640,14 @@ impl Middle {
         }
     }
 
-    /// Closes tabs, but asks first about those with changes.
+    /// Closes tabs, but asks first about those with changes. A terminal ends with its tab.
     pub fn close(&mut self, ids: Vec<TabId>) {
         let (modified, rest): (Vec<TabId>, Vec<TabId>) = ids.into_iter().partition(|id| self.tabs.get(id).is_some_and(Tab::is_modified));
         self.drop_tabs(&rest);
         if modified.is_empty() {
             return;
         }
-        let names: Vec<&str> = modified.iter().map(|id| self.tab(*id).name()).collect();
+        let names: Vec<&str> = modified.iter().map(|id| self.tabs[id].name()).collect();
         let (asks, says) = match names[..] {
             [name] => (format!("Save the changes to {name}?"), "They are lost if you don't.".to_owned()),
             _ => (format!("Save the changes to {} files?", names.len()), format!("{}\n\nThey are lost if you don't.", names.join("\n"))),
@@ -375,7 +660,7 @@ impl Middle {
             ("Don't save".to_owned(), Kind::Plain, Action::Drop(modified.clone())),
             ("Save".to_owned(), Kind::Main, Action::SaveAndClose(modified)),
         ];
-        self.out.push(Out::Question(Question { asks, says, answers, chosen: 2 }));
+        self.out.push(Out::Question(Question { asks, says, field: None, answers, chosen: 2 }));
     }
 
     fn drop_tabs(&mut self, ids: &[TabId]) {
@@ -389,9 +674,27 @@ impl Middle {
             {
                 document.editor.lose_focus();
             }
+            if let Some(it) = self.terminals.remove(id) {
+                self.end(it);
+            }
+            self.finding.take_if(|finding| finding.tab == *id);
             self.typing = self.typing.filter(|typing| typing != id);
         }
         self.out.push(Out::Changed);
+    }
+
+    fn end(&mut self, mut it: Terminal) {
+        match it.wanted(true) {
+            // It is there from an earlier start, and wasn't looked at in this one.
+            Some(start) if start.session.is_some() => self.out.push(Out::End(start)),
+            Some(_) => {}
+            None => {
+                if matches!(it.state, terminal::State::Reconnecting { .. } | terminal::State::SignedOut { .. }) {
+                    self.out.push(Out::Problem(format!("{} goes on: its machine can't be told to end it now", it.name())));
+                }
+                it.wish(Wish::End);
+            }
+        }
     }
 
     fn menu(&self, id: TabId, at: Point) -> Menu {
@@ -399,23 +702,24 @@ impl Middle {
         let all = self.panes.group(pane).tabs.clone();
         let others: Vec<TabId> = all.iter().copied().filter(|it| *it != id).collect();
         let is_only = others.is_empty();
-        let tab = self.tab(id);
-        let items = vec![
+        let mut items = vec![
             Item::new("Close", Action::Close(vec![id])),
             Item::new("Close Others", Action::Close(others)).off_if(is_only),
             Item::new("Close All", Action::Close(all)),
             Item::new("Split Right", Action::Split(id, Direction::Right)).off_if(is_only).starting(),
             Item::new("Split Down", Action::Split(id, Direction::Down)).off_if(is_only),
-            Item::new("Copy Path", Action::Copy(tab.path.clone())).starting(),
-            Item::new("Copy File Name", Action::Copy(paths::name(&tab.path).to_owned())),
         ];
+        if let Content::File(tab) = self.content(id) {
+            items.push(Item::new("Copy Path", Action::Copy(tab.path.clone())).starting());
+            items.push(Item::new("Copy File Name", Action::Copy(paths::name(&tab.path).to_owned())));
+        }
         Menu::new(at, items)
     }
 
     /// How wide the tabs of a part are in a strip of this width.
     pub fn widths(&self, pane: Pane, room: f32) -> Vec<f32> {
         let group = self.panes.group(pane);
-        let wanted = |id: &TabId| BEFORE + look::width(self.tab(*id).name(), look::BODY) + BETWEEN + CROSS + AFTER;
+        let wanted = |id: &TabId| BEFORE + look::width(&self.name(*id), look::BODY) + BETWEEN + CROSS + AFTER;
         group.widths(&group.tabs.iter().map(wanted).collect::<Vec<_>>(), room)
     }
 
@@ -452,13 +756,17 @@ impl Middle {
         let places = self.panes.visible();
         for (pane, id) in &places {
             if !self.places.contains(&(*pane, *id))
-                && let Some(document) = self.tab(*id).document()
+                && let Some(document) = self.tabs.get(id).and_then(Tab::document)
             {
                 document.editor.restore_scroll();
             }
         }
         self.places = places;
-        let typing = self.panes.shown().filter(|id| has_keyboard && self.tab(*id).document().is_some());
+        let can_type = |id: &TabId| match self.content(*id) {
+            Content::File(tab) => tab.document().is_some(),
+            Content::Terminal(it) => it.screen().is_some(),
+        };
+        let typing = self.panes.shown().filter(|id| has_keyboard && can_type(id));
         if typing == self.typing {
             return Task::none();
         }
@@ -466,19 +774,27 @@ impl Middle {
             document.editor.lose_focus();
         }
         self.typing = typing;
-        let Some(id) = typing else { return Task::none() };
-        let document = self.tabs.get_mut(&id).and_then(Tab::document_mut).expect("it was there just now");
+        let Some((id, document)) = typing.and_then(|id| Some((id, self.tabs.get_mut(&id)?.document_mut()?))) else { return Task::none() };
         document.editor.request_focus();
         document.update(&EditorMessage::CanvasFocusGained).map(move |message| Message::Editor(id, message))
     }
 }
 
-/// Makes a tab, without a place yet.
-fn middle_tab(last: &mut u64, tabs: &mut BTreeMap<TabId, Tab>, file: File) -> TabId {
-    *last += 1;
-    let id = TabId(*last);
-    tabs.insert(id, Tab::new(file.machine, file.path));
-    id
+/// What the right button offers in a terminal that shows something.
+fn terminal_menu(id: TabId, it: &Terminal, at: Point) -> Option<Menu> {
+    let selected = it.screen()?.selected();
+    let (is_none, has_ended) = (selected.is_none(), it.has_ended());
+    let new = |user: Option<String>| Action::Terminal { machine: it.machine.clone(), folder: None, user };
+    let items = vec![
+        Item::new("Copy", Action::Copy(selected.unwrap_or_default())).off_if(is_none),
+        Item::new("Paste", Action::Paste(id)).off_if(has_ended),
+        Item::new("Select All", Action::SelectAll(id)),
+        Item::new("Find", Action::Find(id)).starting(),
+        Item::new("Clear", Action::Clear(id)).off_if(has_ended),
+        Item::new("New Terminal", new(Some(it.user.clone()))).starting(),
+        Item::new("New Terminal As…", new(None)),
+    ];
+    Some(Menu::new(at, items))
 }
 
 async fn pause(time: Duration) {
@@ -537,7 +853,7 @@ pub mod tests {
     fn names(middle: &Middle) -> String {
         let one = |pane: Pane| {
             let group = middle.panes.group(pane);
-            let name = |id: &TabId| if group.shown() == Some(*id) { format!("<{}>", middle.tab(*id).name()) } else { middle.tab(*id).name().to_owned() };
+            let name = |id: &TabId| if group.shown() == Some(*id) { format!("<{}>", middle.name(*id)) } else { middle.name(*id) };
             group.tabs.iter().map(name).collect::<Vec<_>>().join(" ")
         };
         middle.panes.in_order().into_iter().map(one).collect::<Vec<_>>().join(" | ")
@@ -622,19 +938,19 @@ pub mod tests {
         assert_eq!(names(&middle), "a <b>", "the others close at once");
         let asked = question(&mut middle).expect("a question");
         assert_eq!((asked.asks.as_str(), asked.says.contains("a\nb")), ("Save the changes to 2 files?", true));
-        middle.act(asked.answers[0].2.clone());
+        let _ = middle.act(asked.answers[0].2.clone());
         assert_eq!(names(&middle), "a <b>");
         // Both are saved. One can't be, so it stays, and shows why.
-        middle.act(asked.answers[2].2.clone());
+        let _ = middle.act(asked.answers[2].2.clone());
         let [first, second] = saves(&mut middle)[..] else { panic!("two") };
         middle.hear(Answer::Patched { id: first, answer: Err(NotSaved::Failed("no space".into())) });
         middle.hear(Answer::Patched { id: second, answer: Ok(Written { size: 6, version: "v1".into() }) });
         assert_eq!(names(&middle), "<a>");
-        assert!(middle.tab(all[0]).notice(true).is_some_and(|notice| notice.says.contains("no space")));
+        assert!(middle.tabs[&all[0]].notice(true).is_some_and(|notice| notice.says.contains("no space")));
         middle.close(vec![all[0]]);
         let asked = question(&mut middle).expect("a question");
         assert_eq!(asked.asks, "Save the changes to a?");
-        middle.act(asked.answers[1].2.clone());
+        let _ = middle.act(asked.answers[1].2.clone());
         assert!(middle.panes.is_empty() && middle.tabs.is_empty());
     }
 
@@ -646,8 +962,8 @@ pub mod tests {
         middle.save_tab(a, false);
         let [save] = saves(&mut middle)[..] else { panic!("one") };
         middle.hear(Answer::Patched { id: save, answer: Err(NotSaved::Stale) });
-        middle.act(Action::SaveAndClose(vec![a]));
-        assert!(saves(&mut middle).is_empty() && !middle.tab(a).closes);
+        let _ = middle.act(Action::SaveAndClose(vec![a]));
+        assert!(saves(&mut middle).is_empty() && !middle.tabs[&a].closes);
         assert_eq!(names(&middle), "<a>");
         // Dropped from the line above the text, it is read again.
         let _ = middle.update(Message::Act(a, Act::DropChanges));
@@ -663,11 +979,11 @@ pub mod tests {
         middle.out();
         assert_eq!((middle.unsaved_within("d", "/srv"), middle.unsaved_within("d", "/srv2"), middle.unsaved_within("s", "/srv")), (1, 0, 0));
         middle.renamed("d", "/srv", "/data");
-        let path = |middle: &Middle, name: &str| middle.tab(id(middle, name)).path.clone();
+        let path = |middle: &Middle, name: &str| middle.tabs[&id(middle, name)].path.clone();
         assert_eq!((path(&middle, "a.rs"), path(&middle, "b"), path(&middle, "c")), ("/data/a.rs".into(), "/srv2/b".into(), "/data/in/c".into()));
         assert!(matches!(middle.out()[..], [Out::Changed]));
         middle.renamed("d", "/data/a.rs", "/data/a.py");
-        assert_eq!(middle.tab(id(&middle, "a.py")).document().expect("it is open").editor.syntax(), "py");
+        assert_eq!(middle.tabs[&id(&middle, "a.py")].document().expect("it is open").editor.syntax(), "py");
         let c = id(&middle, "c");
         middle.save_tab(c, false);
         assert!(middle.out().iter().any(|out| matches!(out, Out::Ask(Command::Patch { path, .. }) if path == "/data/in/c")));
@@ -679,7 +995,7 @@ pub mod tests {
     fn the_keyboard_is_for_one_text() {
         let mut middle = with(&["a", "b"]);
         let (a, b) = (id(&middle, "a"), id(&middle, "b"));
-        let has = |middle: &Middle, id: TabId| middle.tab(id).document().expect("it is open").editor.is_focused();
+        let has = |middle: &Middle, id: TabId| middle.tabs[&id].document().expect("it is open").editor.is_focused();
         let _ = middle.settle(true);
         assert!(middle.is_typing() && has(&middle, b) && !has(&middle, a));
         // Every press beside it says that the text lost the keyboard. The window decides.
@@ -716,7 +1032,7 @@ pub mod tests {
         assert_eq!((names(&middle).as_str(), &offered.items[1].action), ("<a> b", &Action::Close(vec![b])));
         assert!(offered.items.iter().all(|item| !item.is_off));
         assert_eq!(menu(&mut middle, Message::All(pane, Point::ORIGIN)).items[1], Item::new("b", Action::Show(b)));
-        middle.act(Action::Close(vec![b]));
+        let _ = middle.act(Action::Close(vec![b]));
         let off = |item: &Item| item.is_off.then(|| item.label.clone());
         let offered: Vec<String> = menu(&mut middle, Message::Menu(a, Point::ORIGIN)).items.iter().filter_map(off).collect();
         assert_eq!(offered, ["Close Others", "Split Right", "Split Down"]);

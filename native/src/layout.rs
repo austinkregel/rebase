@@ -9,7 +9,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::files::Place;
-use crate::middle::File;
+use crate::middle::Kept;
 use crate::panes::Saved;
 
 const FILE: &str = "rebase.json";
@@ -52,15 +52,18 @@ pub struct Layout {
     pub machine: Option<String>,
     /// What was open on each machine.
     pub places: BTreeMap<String, Place>,
-    /// The open files, and how the middle is divided.
+    /// The open files and terminals, and how the middle is divided.
     #[serde(default)]
-    pub tabs: Saved<File>,
+    pub tabs: Saved<Kept>,
+    /// The account that a terminal was opened with last, for each machine.
+    #[serde(default)]
+    pub accounts: BTreeMap<String, String>,
 }
 
 impl Default for Layout {
     fn default() -> Layout {
         let column = |width, is_open| Column { width, is_open };
-        Layout { machines: column(190.0, true), files: column(230.0, true), tools: column(340.0, false), machine: None, places: BTreeMap::new(), tabs: Saved::default() }
+        Layout { machines: column(190.0, true), files: column(230.0, true), tools: column(340.0, false), machine: None, places: BTreeMap::new(), tabs: Saved::default(), accounts: BTreeMap::new() }
     }
 }
 
@@ -170,7 +173,11 @@ mod tests {
         layout.toggle(Side::Tools);
         layout.machine = Some("m".into());
         layout.places.insert("m".into(), Place { root: "/srv".into(), open: ["/srv/www".into()].into() });
-        layout.tabs = Saved::Tabs { tabs: vec![File { machine: "m".into(), path: "/srv/a".into() }], shown: 0 };
+        layout.tabs = Saved::Tabs { tabs: vec![
+            Kept::File { machine: "m".into(), path: "/srv/a".into() },
+            Kept::Terminal { machine: "m".into(), user: "ada".into(), session: "s1".into(), number: 2, folder: None },
+        ], shown: 1 };
+        layout.accounts.insert("m".into(), "ada".into());
         layout.save(&folder).expect("it can be saved");
         assert_eq!(Layout::load(&folder), (layout, None));
 

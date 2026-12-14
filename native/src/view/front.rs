@@ -4,7 +4,7 @@ use iced::widget::{Column, Row, button, column, container, mouse_area, opaque, p
 use iced::{Border, Color, Element, Length, Shadow, Vector};
 use sunday_kit::widgets::ring;
 
-use crate::app::{App, Message};
+use crate::app::{ANSWER, App, Message};
 use crate::front::{Action, Front, Item, Kind, Menu, Question};
 use crate::look::{self, ACCENT, BG, BODY, ELEVATED, FG, HOVER, LINE, MUTED, RED, ROUND, SUBTLE, TITLE, rounded};
 
@@ -59,8 +59,16 @@ fn question(question: &Question, is_by_key: bool) -> Element<'_, Message> {
     for (at, (label, kind, action)) in question.answers.iter().enumerate() {
         answers = answers.push(answer(label, *kind, is_by_key && question.chosen == at, action));
     }
+    let field: Element<'_, Message> = match &question.field {
+        Some(value) => {
+            let field = look::entry(ANSWER, "", value, BODY, [5, 8].into(), Some(LINE)).on_input(Message::Answer).on_submit(Message::Answered);
+            container(field).padding(iced::Padding { top: 8.0, ..iced::Padding::ZERO }).into()
+        }
+        None => space().into(),
+    };
     let content = column![
         look::words(question.asks.as_str(), TITLE, FG),
+        field,
         container(look::words(question.says.as_str(), BODY, MUTED)).padding(iced::Padding { top: 8.0, bottom: 16.0, ..iced::Padding::ZERO }),
         container(answers).align_right(Length::Fill),
     ];

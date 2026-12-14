@@ -34,33 +34,52 @@ pub enum Shortcut {
     Fold(Side),
     /// To the next part of the window, or the one before. Out of a text, where Tab means Tab.
     Region { back: bool },
+    /// A new terminal.
+    Terminal,
+    /// Look for something in a terminal, or clear it.
+    Find,
+    Clear,
 }
 
-fn shortcut(key: &keyboard::Key, modifiers: Modifiers) -> Option<Shortcut> {
+/// Whether a terminal that has the keyboard gives a shortcut away. Programs there have a use
+/// for nearly every key, so the window only has a few.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reach {
+    Everywhere,
+    NotInTerminals,
+}
+
+fn shortcut(key: &keyboard::Key, modifiers: Modifiers) -> Option<(Shortcut, Reach)> {
     use keyboard::Key;
     let shift = modifiers.shift();
+    let usual = |shortcut| Some((shortcut, Reach::NotInTerminals));
+    let always = |shortcut| Some((shortcut, Reach::Everywhere));
     if modifiers.alt() || modifiers.logo() {
         return None;
     }
     if let Key::Named(Named::F6) = key
         && !modifiers.control()
     {
-        return Some(Shortcut::Region { back: shift });
+        return if shift { always(Shortcut::Region { back: true }) } else { usual(Shortcut::Region { back: false }) };
     }
     if !modifiers.control() {
         return None;
     }
     match key {
-        Key::Named(Named::Tab) => Some(Shortcut::Turn { back: shift }),
-        Key::Named(Named::PageUp) if !shift => Some(Shortcut::Turn { back: true }),
-        Key::Named(Named::PageDown) if !shift => Some(Shortcut::Turn { back: false }),
+        Key::Named(Named::Tab) => always(Shortcut::Turn { back: shift }),
+        Key::Named(Named::PageUp) if !shift => usual(Shortcut::Turn { back: true }),
+        Key::Named(Named::PageDown) if !shift => usual(Shortcut::Turn { back: false }),
         Key::Character(letter) => match (letter.to_lowercase().as_str(), shift) {
-            ("s", false) => Some(Shortcut::Save),
-            ("w", false) => Some(Shortcut::Close),
-            ("b", false) => Some(Shortcut::Fold(Side::Machines)),
-            ("j", false) => Some(Shortcut::Fold(Side::Tools)),
-            ("\\", false) => Some(Shortcut::Split(Direction::Right)),
-            ("\\" | "|", true) => Some(Shortcut::Split(Direction::Down)),
+            ("s", false) => usual(Shortcut::Save),
+            ("w", false) => usual(Shortcut::Close),
+            ("w", true) => always(Shortcut::Close),
+            ("b", false) => usual(Shortcut::Fold(Side::Machines)),
+            ("j", false) => usual(Shortcut::Fold(Side::Tools)),
+            ("\\", false) => usual(Shortcut::Split(Direction::Right)),
+            ("\\" | "|", true) => always(Shortcut::Split(Direction::Down)),
+            ("`", false) => always(Shortcut::Terminal),
+            ("f", true) => always(Shortcut::Find),
+            ("k", true) => always(Shortcut::Clear),
             _ => None,
         },
         _ => None,
@@ -72,14 +91,19 @@ pub fn is_shortcut(event: &Event) -> bool {
     matches!(event, Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) if shortcut(key, *modifiers).is_some())
 }
 
+/// Whether a terminal doesn't get this key.
+pub fn is_kept_from_terminals(key: &keyboard::Key, modifiers: Modifiers) -> bool {
+    shortcut(key, modifiers).is_some_and(|(_, reach)| reach == Reach::Everywhere)
+}
+
 pub fn read(event: Event, status: event::Status, _: window::Id) -> Option<Message> {
     // A field has had the key already, and done what it means there.
     let used = status == event::Status::Captured;
     if let Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, repeat, .. }) = &event
-        && let Some(shortcut) = shortcut(key, *modifiers)
+        && let Some((shortcut, reach)) = shortcut(key, *modifiers)
     {
         let can_repeat = matches!(shortcut, Shortcut::Turn { .. });
-        return (can_repeat || !repeat).then_some(Message::Shortcut(shortcut));
+        return (can_repeat || !repeat).then_some(Message::Shortcut(shortcut, reach));
     }
     match event {
         Event::Keyboard(keyboard::Event::KeyPressed { key: keyboard::Key::Named(key), modifiers, repeat, .. }) => {
@@ -146,7 +170,7 @@ mod tests {
             (letter("S"), ctrl, Some(Shortcut::Save)),
             (letter("s"), none, None),
             (letter("s"), ctrl | Modifiers::ALT, None),
-            (letter("w"), ctrl | shift, None),
+            (letter("e"), ctrl | shift, None),
             (letter("\\"), ctrl, Some(Shortcut::Split(Direction::Right))),
             (letter("\\"), ctrl | shift, Some(Shortcut::Split(Direction::Down))),
             (named(Named::Tab), none, None),
@@ -154,7 +178,21 @@ mod tests {
             (named(Named::PageDown), ctrl, Some(Shortcut::Turn { back: false })),
             (named(Named::F6), shift, Some(Shortcut::Region { back: true })),
         ] {
-            assert_eq!(shortcut(&key, modifiers), expected, "{key:?} {modifiers:?}");
+            assert_eq!(shortcut(&key, modifiers).map(|(it, _)| it), expected, "{key:?} {modifiers:?}");
+        }
+        // A terminal has what programs there use, and there is a way out of it.
+        for (key, modifiers, is_kept) in [
+            (letter("w"), ctrl, false),
+            (letter("\\"), ctrl, false),
+            (named(Named::F6), none, false),
+            (named(Named::PageUp), ctrl, false),
+            (named(Named::Tab), none, false),
+            (named(Named::F6), shift, true),
+            (named(Named::Tab), ctrl, true),
+            (letter("W"), ctrl | shift, true),
+            (letter("C"), ctrl | shift, false),
+        ] {
+            assert_eq!(is_kept_from_terminals(&key, modifiers), is_kept, "{key:?} {modifiers:?}");
         }
     }
 }

@@ -21,7 +21,7 @@ fn main() -> iced::Result {
     let teller = Cell::new(Teller::take());
     let (access, scale) = (access(), scale());
     log::info!("server {}, scale {scale}", access.server.origin());
-    iced::application(move || App::new(access.clone(), teller.take()), App::update, view::view)
+    iced::application(move || App::new(access.clone(), teller.take(), scale), App::update, view::view)
         .title(|_: &App| String::from("Rebase"))
         .subscription(App::subscription)
         .theme(|_: &App| look::theme())

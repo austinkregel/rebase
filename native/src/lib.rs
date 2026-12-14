@@ -9,6 +9,7 @@ compile_error!("build with exactly one renderer: --features gpu or --features so
 compile_error!("build with exactly one renderer, not both: gpu and software are exclusive");
 
 pub mod app;
+pub mod apart;
 pub mod around;
 pub mod bar;
 pub mod connection;
@@ -23,4 +24,5 @@ pub mod middle;
 pub mod panes;
 pub mod paths;
 pub mod tabs;
+pub mod terminals;
 pub mod view;
