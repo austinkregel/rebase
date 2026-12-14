@@ -15,6 +15,7 @@ use iced::advanced::widget::Id;
 use iced::widget::operation::{self, AbsoluteOffset, RelativeOffset};
 use iced::{Point, Rectangle, Subscription, Task, clipboard, event};
 use sunday_kit::account::Access;
+use sunday_kit::battery;
 use sunday_kit::console;
 use sunday_kit::terminal::{self, Wish};
 use sunday_kit::unsaved::Teller;
@@ -201,6 +202,9 @@ pub enum Message {
     HomeShown(Result<(), String>),
     Notification(notifications::Message),
     Setting(SettingChange),
+    /// Sunday's, which every program on it shows.
+    Battery(battery::News),
+    CloseBattery,
 }
 
 pub struct App {
@@ -253,6 +257,7 @@ pub struct App {
     /// Enter was pressed on a path that isn't one.
     is_bad_path: bool,
     pub notifications: Notifications,
+    pub battery: battery::Shown,
 }
 
 struct Asked {
@@ -316,6 +321,7 @@ impl App {
             height: Cell::new(0.0),
             is_bad_path: false,
             notifications: Notifications::default(),
+            battery: battery::Shown::default(),
         };
         for (title, why) in [("The last layout can't be read", no_layout), ("Your projects can't be read", no_projects), ("Your settings can't be read", no_settings)] {
             if let Some(why) = why {
@@ -335,7 +341,9 @@ impl App {
     pub fn subscription(&self) -> Subscription<Message> {
         let ticks = self.notifications.is_counting().then(|| iced::time::every(notifications::TICK).map(|now| Message::Notification(notifications::Message::Tick(now))));
         let all = [Subscription::run_with(self.access.clone(), connection::start).map(Message::Connection), event::listen_with(input::read)];
-        Subscription::batch(all.into_iter().chain(ticks))
+        // Only Sunday knows when it will switch the device off.
+        let battery = std::env::var_os("SUNDAY_RUN").map(|_| Subscription::run(battery::start).map(Message::Battery));
+        Subscription::batch(all.into_iter().chain(ticks).chain(battery))
     }
 
     /// Shows something that happened, and keeps it.
@@ -358,7 +366,13 @@ impl App {
         let mut task = Task::none();
         match message {
             Message::Connection(event) => self.hear(event),
+            Message::Battery(news) => self.battery.hear(news.notice),
+            Message::CloseBattery => self.battery.close(),
             Message::Key(key) => {
+                // It does what it does here as well.
+                if key == Key::Escape {
+                    self.battery.close();
+                }
                 self.by_key = true;
                 task = self.key(key);
             }
@@ -1657,6 +1671,21 @@ pub mod tests {
 
     pub fn listed(app: &mut App, path: &str, names: &[&str]) {
         hear(app, Event::Answer(Answer::Listed { machine: "d".into(), path: path.into(), answer: Ok(entries(names)) }));
+    }
+
+    /// Esc does what it does, and closes the notice too.
+    #[test]
+    fn escape_closes_what_sunday_says_about_the_battery() {
+        use sunday_kit::battery::{News, Notice};
+        let (mut app, _asked) = app("battery");
+        let says = |app: &mut App, notice| drop(app.update(Message::Battery(News { reading: None, notice: Some(notice) })));
+        says(&mut app, Notice::Low(20));
+        app.front = Some(Front::Notifications(None));
+        key(&mut app, Key::Escape);
+        assert_eq!((app.battery.notice(), app.front.is_none()), (None, true));
+        says(&mut app, Notice::Ending(3, 60));
+        key(&mut app, Key::Escape);
+        assert_eq!(app.battery.notice(), Some(Notice::Ending(3, 60)), "that can't be closed");
     }
 
     #[test]

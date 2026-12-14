@@ -254,4 +254,5 @@ SUNDAY_SERVER_URL=https://machines.example.com STATE_DIRECTORY=$PWD/target/state
 
 Rebase doesn't sign in itself. It uses the sign-in that Sunday's Home has left in the state
 directory (`account.json`), and says so when there is none. The Home button needs Sunday's
-consoles; elsewhere it says why it can't.
+consoles; elsewhere it says why it can't. Sunday also sets `SUNDAY_RUN`, and then its notices about
+an empty battery show at the top of the window. Esc or their button closes them.

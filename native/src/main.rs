@@ -5,6 +5,7 @@
 //!   STATE_DIRECTORY    required; where Sunday keeps the sign-in, and this its layout.
 //!   SUNDAY_UI_SCALE    required; logical-to-physical scale.
 //!   SUNDAY_UNSAVED_FD  set by Sunday, which wants to know what closing this would lose.
+//!   SUNDAY_RUN         set by Sunday, whose notices about the battery show then.
 //!   RUST_LOG           log filter for env_logger (for example `info`).
 
 use std::cell::Cell;

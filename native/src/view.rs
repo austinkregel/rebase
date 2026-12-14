@@ -1,5 +1,6 @@
 //! The window: three columns around the middle, and a line at the bottom.
 
+mod battery;
 mod files;
 mod front;
 mod machines;
@@ -29,7 +30,7 @@ const REACH: f32 = 3.0;
 pub fn view(app: &App) -> Element<'_, Message> {
     let body = responsive(move |window| body(app, window.width));
     let window = container(column![body, look::line_across(), status::view(app)]).style(filled(paint::bg()));
-    stack![window, notifications::showing(app), front::view(app)].into()
+    stack![window, notifications::showing(app), front::view(app)].extend(battery::notice(app)).into()
 }
 
 fn body(app: &App, window: f32) -> Element<'_, Message> {

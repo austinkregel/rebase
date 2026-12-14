@@ -4406,6 +4406,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
+name = "sunday-guard"
+version = "0.1.0"
+dependencies = [
+ "async-io",
+ "env_logger",
+ "futures-lite",
+ "log",
+ "rustix 1.1.6",
+ "serde",
+ "serde_json",
+ "zbus",
+]
+
+[[package]]
 name = "sunday-kit"
 version = "0.1.0"
 dependencies = [
@@ -4419,6 +4433,7 @@ dependencies = [
  "rustls-platform-verifier",
  "serde",
  "serde_json",
+ "sunday-guard",
  "ttf-parser",
  "tungstenite",
  "ureq",
