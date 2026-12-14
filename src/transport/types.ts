@@ -73,8 +73,8 @@ export interface ThermalSensor {
   component?: string
   name?: string
   temperature?: number
-  high?: number
-  critical?: number
+  sensorHigh?: number
+  sensorCritical?: number
 }
 
 export interface AlertItem {
@@ -145,7 +145,15 @@ export interface DirListResponse {
   mode: string
   path: string
   entries: DirListEntry[]
+  /** The directory holds more than was listed: the agent stops at 5,000 names. */
+  truncated?: boolean
   error?: string
+}
+
+/** What a listing comes to, with the wire format left behind. */
+export interface DirListing {
+  entries: DirListEntry[]
+  truncated: boolean
 }
 
 export interface FilePutResult {

@@ -10,6 +10,7 @@ import { openContextMenu, type ContextMenuItem } from '@/services/contextMenu'
 import { menuItemsFor } from '@/services/menus'
 import { confirm } from '@/services/confirm'
 import FileTreeItem from './FileTreeItem.vue'
+import TruncatedNote from './TruncatedNote.vue'
 import SectionHeader from './ui/SectionHeader.vue'
 import Badge from './ui/Badge.vue'
 import Button from './ui/Button.vue'
@@ -470,6 +471,7 @@ function rootMenu(event: MouseEvent, p: Project, root: string) {
                 :entry="entry"
                 :depth="2"
               />
+              <TruncatedNote :client-id="p.clientId" :path="root" :depth="2" />
             </template>
           </template>
         </template>

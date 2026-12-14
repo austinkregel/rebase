@@ -81,6 +81,8 @@ export const useFilesStore = defineStore('files', {
      *  namespace: the Project explorer shows roots from several servers at once,
      *  so a single flat map would blank out every project but the active one. */
     tree: {} as Record<string, Record<string, DirListEntry[]>>,
+    /** Directories that hold more than `tree` has of them, keyed the same way. */
+    truncated: {} as Record<string, Set<string>>,
     /** Expanded directory paths, keyed by clientId (persisted as arrays). */
     expanded: {} as Record<string, Set<string>>,
     openFiles: [] as OpenFile[],
@@ -108,6 +110,11 @@ export const useFilesStore = defineStore('files', {
       return (clientId: string | null, path: string): DirListEntry[] | undefined =>
         clientId ? state.tree[clientId]?.[path] : undefined
     },
+    /** Whether a directory holds more than could be listed. */
+    isTruncated(state) {
+      return (clientId: string | null, path: string): boolean =>
+        !!clientId && !!state.truncated[clientId]?.has(path)
+    },
     /** Whether a directory is expanded on a given agent. */
     isExpanded(state) {
       return (clientId: string | null, path: string): boolean =>
@@ -132,6 +139,7 @@ export const useFilesStore = defineStore('files', {
      *  browseRoot is set afterward by session.selectAgent(). */
     reset() {
       this.tree = {}
+      this.truncated = {}
       this.openFiles = []
       this.activeKey = null
     },
@@ -198,7 +206,7 @@ export const useFilesStore = defineStore('files', {
       if (!agents.isOnline(clientId)) {
         throw new AgentOfflineError(clientId, agents.displayName(clientId))
       }
-      const entries = await fileService.list(clientId, path)
+      const { entries, truncated } = await fileService.list(clientId, path)
       // The socket may have dropped (and reset() wiped the tree) while we awaited;
       // writing now would repopulate a now-unreachable server's tree with a stale
       // listing. Bail if the agent went offline mid-list.
@@ -208,6 +216,9 @@ export const useFilesStore = defineStore('files', {
         a.type === b.type ? a.name.localeCompare(b.name) : a.type === 'dir' ? -1 : 1,
       )
       ;(this.tree[clientId] ??= {})[path] = entries
+      const cut = (this.truncated[clientId] ??= new Set())
+      if (truncated) cut.add(path)
+      else cut.delete(path)
     },
 
     /** Load a directory unless its listing is already cached. */

@@ -6,6 +6,7 @@ import { joinPath } from '@/services/paths'
 import { openContextMenu, type ContextMenuItem } from '@/services/contextMenu'
 import { menuItemsFor } from '@/services/menus'
 import { confirm } from '@/services/confirm'
+import TruncatedNote from './TruncatedNote.vue'
 import InlineInput from './ui/InlineInput.vue'
 import type { DirListEntry } from '@/transport/types'
 
@@ -178,6 +179,7 @@ function onContextMenu(event: MouseEvent) {
         :entry="child"
         :depth="depth + 1"
       />
+      <TruncatedNote :client-id="clientId" :path="path" :depth="depth + 1" />
     </template>
   </div>
 </template>

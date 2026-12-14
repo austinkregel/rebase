@@ -423,7 +423,7 @@ export async function runTool(name: string, args: Record<string, unknown>, ctx: 
     }
     case 'list_files': {
       const abs = resolveInScope(ctx.roots, str('path'))
-      const entries = await fileService.list(ctx.clientId, abs)
+      const { entries, truncated } = await fileService.list(ctx.clientId, abs)
       // Surfaced: listing a directory authorizes creating a file in it, and each
       // entry it reveals (child files editable, child dirs listable).
       ctx.surfaced.dirs.add(abs)
@@ -432,7 +432,9 @@ export async function runTool(name: string, args: Record<string, unknown>, ctx: 
         if (e.type === 'dir') ctx.surfaced.dirs.add(child)
         else ctx.surfaced.files.add(child)
       }
-      return { output: entries.map((e) => `${e.type === 'dir' ? '📁' : '  '} ${e.name}`).join('\n') || '(empty)' }
+      const names = entries.map((e) => `${e.type === 'dir' ? '📁' : '  '} ${e.name}`)
+      if (truncated) names.push('(there is more in this directory than could be listed)')
+      return { output: names.join('\n') || '(empty)' }
     }
     case 'search_code': {
       const hits: Hit[] = await retrieve(ctx.clientId, ctx.roots[0], str('query'), num('k') ?? 8)

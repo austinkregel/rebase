@@ -65,8 +65,8 @@ describe('parseTelemetry', () => {
   it('takes the hottest sensor and warns near the limit', () => {
     const t = parseTelemetry({
       thermal: [
-        { component: 'cpu', temperature: 55, high: 90 },
-        { component: 'gpu', temperature: 88, high: 90 },
+        { component: 'cpu', temperature: 55, sensorHigh: 90 },
+        { component: 'gpu', temperature: 88, sensorHigh: 90 },
       ],
     })!
     expect(t.maxTempC).toBe(88)
@@ -74,7 +74,7 @@ describe('parseTelemetry', () => {
   })
 
   it('does not warn on a cool sensor', () => {
-    const t = parseTelemetry({ thermal: [{ temperature: 40, critical: 100 }] })!
+    const t = parseTelemetry({ thermal: [{ temperature: 40, sensorCritical: 100 }] })!
     expect(t.maxTempC).toBe(40)
     expect(t.tempWarning).toBe(false)
   })
